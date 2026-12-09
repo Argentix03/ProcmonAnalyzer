@@ -620,7 +620,7 @@
             <button class="close-btn" id="closeScriptModal">&times;</button>
             <h3 class="modal-title">Native ETW Trace Script</h3>
             <p style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 20px;">
-                Use this PowerShell script to capture native ETW file tracing natively, replacing Procmon entirely.
+                Capture-only script. It records Kernel-File/Registry/Process, Security-Auditing, RPC, COM and WMI-Activity events and writes <code>NativeWritablePaths.csv</code>. It does <strong>not</strong> run the read-side enrichment: the HID catalog and the point-in-time device-handle audit run automatically in this UI when you upload the CSV (and trace-time device attribution still needs the Module 5 driver - see the Read Surfaces page). Add <code>-IncludeHidWpp</code> to also record hidclass/hidusb WPP events; they need <code>tracefmt</code> + TMFs to decode (ROADMAP 5.1).
             </p>
 
             <div class="detail-group highlight-box">
