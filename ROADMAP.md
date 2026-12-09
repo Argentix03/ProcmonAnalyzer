@@ -340,7 +340,7 @@ Conclusion: all no-driver telemetry on this build (Procmon minifilter, Kernel-Fi
 
 Measured snapshot of the K55 at capture start: keyboard TLC `0x0001/0x0006` OpenCount=1 / 95,248 reads; consumer `0x000c/0x0001` OpenCount=4 / 0 reads; **mirror `0xffc0/0x0002` OpenCount=1, NumPendingReads=1, 95,146 reads, last read 115 ms before capture**; `0xffc2/0x0003` OpenCount=1 / 6 reads; `0xffc2/0x0004` OpenCount=1 / 0 reads. So the mirror is held open and actively read by *some* process, but WPP cannot name it. The rundown also confirmed the virtual device stack: `Service=[CorsairVHidDriver]` on `CorsairBus\virtualdevice`.
 
-Consequence: WPP is a **device-state/catalog enrichment** (open state, read counters, driver stack), not an access-attribution source. Process attribution needs Module 5 or the point-in-time handle audit planned in section 9 (Misc Scans: `device-handles`).
+Consequence: WPP is a **device-state/catalog enrichment** (open state, read counters, driver stack), not an access-attribution source. Process attribution is implemented as the point-in-time handle audit (`Get-DeviceHandleOwners.ps1`, Misc Scans `device-handles`; analyzer `-DeviceHandleAuditPath`, UI pre-analysis run) and remains available at trace level through Module 5.
 
 ## 6. Next-Gen MCP Ecosystem (Reversing, Debugging, and Usermode UI)
 
@@ -614,7 +614,7 @@ Initial registry (existing scripts, invoked as-is - no rewrite):
 | `credential-readability` | `EnrichReadSurfaces.ps1` | user | no |
 | `hid-catalog` | `Probe-HidSurface.ps1` | user | no |
 | `system-permission-audit` | `EnrichSystemPermissions.ps1` | user (wider coverage as admin) | no |
-| `device-handles` | *(planned)* `Get-DeviceHandleOwners.ps1` - enumerate system handles to `\Device\HID#*` and report owning PID + granted access | admin | no | ReadSurfaces |
+| `device-handles` | `skills/Enrich-ReadSurfaces/scripts/Get-DeviceHandleOwners.ps1` - enumerate system handles to device objects, map PDO names to catalog DeviceKeys, report owning PID + integrity + granted access | user (admin for full coverage) | no | ReadSurfaces |
 | *(future)* `acl-diff`, `lolbin-catalog`, `driver-catalog` | - | - | no |
 
 ### 9.3 UI

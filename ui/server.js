@@ -2,7 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 
 const app = express();
@@ -68,6 +68,23 @@ const readSafeJson = (filePath) => {
     }
     return [];
 };
+// Point-in-time device-handle audit (admin -> all processes, user -> own). Non-fatal: a failure
+// just means the analysis runs without handle evidence.
+const DEVICE_HANDLE_SCRIPT = path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Get-DeviceHandleOwners.ps1');
+function runDeviceHandleAudit(projDir) {
+    const outPath = path.join(projDir, 'device_handles.json');
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', DEVICE_HANDLE_SCRIPT,
+        '-OutputPath', outPath, '-Silent'];
+    const catalog = path.join(projDir, 'hid_device_catalog.json');
+    if (fs.existsSync(catalog)) { args.push('-DeviceCatalogPath', catalog); }
+    try {
+        execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
+        return fs.existsSync(outPath) ? outPath : null;
+    } catch (e) {
+        console.error('[DeviceHandleAudit] failed:', e.message);
+        return null;
+    }
+}
 
 // Helper to read a JSON object (e.g. _research_state.json) without wrapping it in an array
 const readSafeObject = (filePath) => {
@@ -251,16 +268,23 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
             }
 
             console.log(`[+] Parser complete. Moving to Analyzer...`);
-            res.write(JSON.stringify({ status: "streaming", message: "Parser complete. Initializing Heuristic Analyzer..." }) + "\n");
-            // 2. Run Analyzer on the newly generated writable_paths.json
+            // 2. Device-handle audit (point-in-time host state): who has a HID device open now.
+            res.write(JSON.stringify({ status: "streaming", message: "Device handle audit..." }) + "\n");
+            const deviceHandlesPath = runDeviceHandleAudit(projPath);
+            res.write(JSON.stringify({ status: "streaming", message: deviceHandlesPath ? "Device handle audit complete." : "Device handle audit skipped (no device handles / not permitted)." }) + "\n");
+
+            res.write(JSON.stringify({ status: "streaming", message: "Initializing Heuristic Analyzer..." }) + "\n");
+            // 3. Run Analyzer on the newly generated writable_paths.json (+ handle audit)
             const writableJson = path.join(projPath, 'writable_paths.json');
 
-            const psAnalyze = spawn('powershell.exe', [
+            const analyzerArgs = [
                 '-ExecutionPolicy', 'Bypass',
                 '-File', analyzeScript,
                 '-JsonFeed', writableJson,
                 '-Silent'
-            ], { cwd: ROOT_DIR });
+            ];
+            if (deviceHandlesPath) { analyzerArgs.push('-DeviceHandleAuditPath', deviceHandlesPath); }
+            const psAnalyze = spawn('powershell.exe', analyzerArgs, { cwd: ROOT_DIR });
 
             psAnalyze.stdout.on('data', (data) => {
                 const str = data.toString();
@@ -607,6 +631,19 @@ app.get('/api/read-surfaces', (req, res) => {
         }
     }
     res.json({ success: true, feeds });
+});
+// API: run the point-in-time device-handle audit on demand.
+app.post('/api/device-handles/audit', (req, res) => {
+    try {
+        const target = path.join(ROOT_DIR, 'device_handles.json');
+        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', DEVICE_HANDLE_SCRIPT, '-OutputPath', target, '-Silent'];
+        const catalog = path.join(ROOT_DIR, 'hid_device_catalog.json');
+        if (fs.existsSync(catalog)) { args.push('-DeviceCatalogPath', catalog); }
+        execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
+        res.json({ success: true, audit: JSON.parse(fs.readFileSync(target, 'utf8')) });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
 });
 app.get('/api/research-prompts', (req, res) => {
     const list = RESEARCH_PROMPTS.map(p => {

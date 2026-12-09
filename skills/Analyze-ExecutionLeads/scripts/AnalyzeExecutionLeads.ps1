@@ -18,6 +18,11 @@
     [Parameter(Mandatory=$false)]
     [string[]]$DeviceCatalogPath = @(),
 
+    # Point-in-time device-handle audit (Get-DeviceHandleOwners.ps1). Auto-detected next to the
+    # feed as device_handles.json.
+    [Parameter(Mandatory=$false)]
+    [string]$DeviceHandleAuditPath = '',
+
     [switch]$Silent
 )
 
@@ -1955,6 +1960,75 @@ if (Test-Path $deviceAccessPath) {
     }
 }
 
+# Device-handle audit: point-in-time evidence of who has a device object open. Joins the
+# catalog to decide whether the open device is a key-state mirror. This complements the trace
+# feeds: it can see handles that no live trace source names (ROADMAP 5.1).
+$dhaPath = $DeviceHandleAuditPath
+if ([string]::IsNullOrWhiteSpace($dhaPath)) {
+    $autoDha = Join-Path $feedDir 'device_handles.json'
+    if (Test-Path $autoDha) { $dhaPath = $autoDha }
+}
+if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
+    try {
+        $dha = Get-Content $dhaPath -Raw | ConvertFrom-Json
+        $dhaHandles = @($dha.DeviceHandles)
+        $dhaCatalog = @($DeviceCatalogPath)
+        if ($dhaCatalog.Count -eq 0) {
+            foreach ($cn in @('hid_device_catalog.json', 'device_read_surfaces.json')) {
+                $cp = Join-Path $feedDir $cn
+                if (Test-Path $cp) { $dhaCatalog += $cp }
+            }
+        }
+        $dhaIndex = Get-DeviceCatalogIndex -Paths $dhaCatalog
+        $dhaSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($hl in $hardcodedLeads) { [void]$dhaSeen.Add([string]$hl.Path) }
+        $dhaAdded = 0
+        foreach ($h in $dhaHandles) {
+            if ($null -eq $h -or $h.ReadAccess -ne $true) { continue }
+            $devKey = [string]$h.DeviceKey
+            $cat = $null
+            if (-not [string]::IsNullOrWhiteSpace($devKey) -and $dhaIndex.ContainsKey($devKey.ToUpperInvariant())) { $cat = $dhaIndex[$devKey.ToUpperInvariant()] }
+            $mirror = ($null -ne $cat -and $cat.MirrorSignature -eq $true)
+            $ownerPriv = ([string]$h.Integrity -in @('High', 'System', 'Protected Process'))
+            $sev = if ($mirror -and -not $ownerPriv) { 'High' } elseif ($mirror) { 'Low' } else { 'Low' }
+            $prim = if ($mirror) { 'Hid_Device_Handle_Read' } else { 'Device_Handle_Read' }
+            $why = if ($mirror) {
+                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity)) holds a READ handle to key-state mirror collection $devKey (granted access $($h.GrantedAccess)) at audit time. A user-level holder of a mirror is the keylogger capability observed live; confirm whether the process is the device vendor's software before treating it as malicious."
+            } else {
+                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity)) holds a read handle to device $($h.ObjectName) (granted access $($h.GrantedAccess)); not a catalogued mirror."
+            }
+            $disp = if ([string]::IsNullOrWhiteSpace($devKey)) { [string]$h.ObjectName } else { "DeviceKey://$devKey" }
+            if ($dhaSeen.Contains($disp)) { continue }
+            [void]$dhaSeen.Add($disp)
+            $hardcodedLeads.Add([PSCustomObject]@{
+                Severity = $sev; Type = if ($mirror) { 'Key-State Mirror Device Handle Held by Process' } else { 'Device Handle Held by Process' }
+                ExploitPrimitive = $prim
+                EscalationCategory = if ($mirror) { 'Credential_Capture' } else { 'Information_Disclosure' }
+                ResearchPromptId = 'device_read'
+                Path = $disp
+                Processes = "$($h.ProcessName) (PID $($h.ProcessId))"
+                Operations = 'Handle audit (NtQuerySystemInformation + DuplicateHandle)'
+                OperationDirection = 'Read'
+                DetailedReason = $why
+                EffectivePrincipal = "Token: $($h.Integrity)"
+                TraceFile = 'device_handles.json'
+                Timestamp = [string]$dha.GeneratedAt
+                Operation = 'DeviceHandleAudit'; Result = 'SUCCESS'; Detail = "GrantedAccess=$($h.GrantedAccess) Object=$($h.ObjectName)"
+                Integrity = [string]$h.Integrity; HighestIntegrity = [string]$h.Integrity
+                Impersonating = ''
+                ReadableFrom = if ($mirror) { 'LowPriv' } else { 'Unknown' }
+                ReadableByLowPriv = $mirror; ReadableByMediumILAdmin = $mirror; ReadableByHighILAdmin = $true; ReadableByAppContainer = $null
+                AclSource = 'handle-audit'
+                DeviceKey = $devKey
+                Provenance = if ($dha.Elevated) { 'handle-audit-elevated' } else { 'handle-audit-standard-user' }
+            })
+            $dhaAdded++
+        }
+        if (-not $Silent) { Write-Host "    -> Device handle audit: $($dhaHandles.Count) handle(s) -> $dhaAdded lead(s) (elevated: $($dha.Elevated))" -ForegroundColor Gray }
+    } catch {
+        Write-Warning "Failed to parse DeviceHandleAuditPath: $($_.Exception.Message)"
+    }
+}
 # ═══════════════════════════════════════════════════════════════════════════════
 # OUTPUT
 # ═══════════════════════════════════════════════════════════════════════════════

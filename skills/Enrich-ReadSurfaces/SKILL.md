@@ -72,6 +72,25 @@ Classification (from the report descriptor, via `HidP_GetCaps` / `HidP_GetValueC
 
 **The catalog builder never calls `ReadFile`, `HidD_GetFeature`, `SetFeature` or `SetOutputReport`.** Report capture and the secure-desktop test belong to the VM-gated dynamic verifier (`Test-HidInputCapture.ps1`), used only when a trace lead needs confirmation.
 
+### Device-handle audit (`Get-DeviceHandleOwners.ps1`)
+
+Live trace sources cannot name a HID device open (ROADMAP 5.1), so this audit answers "who has the key-state mirror open **right now**" from the system handle table:
+
+1. `NtQuerySystemInformation(SystemExtendedHandleInformation)` - the handle table on this host is ~13.4M entries because one process leaks 13.2M handles, so the buffer is sized from the reported length and processes above `-MaxHandlesPerProcess` are skipped and reported;
+2. keep `File` handles (type index resolved from a known file handle);
+3. `DuplicateHandle` + `NtQueryObject(ObjectNameInformation)`.
+
+A HID collection handle resolves to an **opaque PDO** (`\Device\00000086`), not to VID/PID, so the audit first opens each catalog interface with zero access, records its PDO name, and builds `PDO -> DeviceKey`. It then reports, per handle: process, PID, integrity, granted access, read/write, device key.
+
+```powershell
+# full coverage needs elevation; target processes to keep it fast
+.\scripts\Get-DeviceHandleOwners.ps1 -ProcessName iCUE -DeviceCatalogPath .\hid_device_catalog.json
+```
+
+- Standard user: only same-user processes are reachable (`PROCESS_DUP_HANDLE` denied elsewhere) - the JSON records `Elevated` and `Coverage` so a partial result is never read as "nothing found".
+- `Analyze-ExecutionLeads` consumes it via `-DeviceHandleAuditPath` (auto-detected as `device_handles.json` next to the feed) and emits `Hid_Device_Handle_Read` (High when a non-privileged process holds a read handle to a mirror) or `Device_Handle_Read` (Low).
+- The upload/analyze flow in the UI runs it automatically before analysis, and `POST /api/device-handles/audit` runs it on demand.
+
 ## What it scans (all environment-derived - no host literals)
 
 | Family | Locations |
