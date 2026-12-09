@@ -71,12 +71,32 @@ const readSafeJson = (filePath) => {
 // Point-in-time device-handle audit (admin -> all processes, user -> own). Non-fatal: a failure
 // just means the analysis runs without handle evidence.
 const DEVICE_HANDLE_SCRIPT = path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Get-DeviceHandleOwners.ps1');
+const HID_CATALOG_SCRIPT = path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Probe-HidSurface.ps1');
+
+// The handle audit needs a catalog: a HID handle resolves to an opaque PDO name, so without the
+// PDO -> DeviceKey map every device handle is filtered out. Reuse the project copy, else the
+// repo copy, else build one.
+function ensureHidCatalog(projDir) {
+    const local = path.join(projDir, 'hid_device_catalog.json');
+    if (fs.existsSync(local)) return local;
+    const rootCopy = path.join(ROOT_DIR, 'hid_device_catalog.json');
+    if (fs.existsSync(rootCopy)) { try { fs.copyFileSync(rootCopy, local); return local; } catch (e) { } }
+    try {
+        execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', HID_CATALOG_SCRIPT,
+            '-OutputPath', local, '-Silent'], { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
+        return fs.existsSync(local) ? local : null;
+    } catch (e) {
+        console.error('[HidCatalog] failed:', e.message);
+        return null;
+    }
+}
+
 function runDeviceHandleAudit(projDir) {
     const outPath = path.join(projDir, 'device_handles.json');
     const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', DEVICE_HANDLE_SCRIPT,
         '-OutputPath', outPath, '-Silent'];
-    const catalog = path.join(projDir, 'hid_device_catalog.json');
-    if (fs.existsSync(catalog)) { args.push('-DeviceCatalogPath', catalog); }
+    const catalog = ensureHidCatalog(projDir);
+    if (catalog) { args.push('-DeviceCatalogPath', catalog); }
     try {
         execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
         return fs.existsSync(outPath) ? outPath : null;
@@ -640,7 +660,7 @@ app.post('/api/device-handles/audit', (req, res) => {
         const catalog = path.join(ROOT_DIR, 'hid_device_catalog.json');
         if (fs.existsSync(catalog)) { args.push('-DeviceCatalogPath', catalog); }
         execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
-        res.json({ success: true, audit: JSON.parse(fs.readFileSync(target, 'utf8')) });
+        res.json({ success: true, audit: JSON.parse(fs.readFileSync(target, 'utf8').replace(/^\uFEFF/, '')) });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }

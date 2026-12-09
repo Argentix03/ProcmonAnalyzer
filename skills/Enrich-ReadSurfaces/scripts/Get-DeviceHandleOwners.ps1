@@ -146,8 +146,12 @@ public static class Dha {
                 if (!GetTokenInformation(tok, 25, b, need, out need)) return "Unknown";
                 IntPtr sid = Marshal.ReadIntPtr(b);
                 if (sid == IntPtr.Zero) return "Unknown";
-                byte c = GetSidSubAuthorityCount(sid);
-                uint rid = (uint)Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(c - 1)));
+                // Parse the SID directly: Revision(1), SubAuthorityCount(1), IdentifierAuthority(6),
+                // then DWORD subauthorities. The GetSidSubAuthorityCount P/Invoke returned garbage
+                // here, while the raw layout is unambiguous.
+                byte c = Marshal.ReadByte(sid, 1);
+                if (c < 1 || c > 15) return "Unknown";
+                uint rid = (uint)Marshal.ReadInt32(sid, 8 + (c - 1) * 4);
                 if (rid < 0x1000) return "Untrusted";
                 if (rid < 0x2000) return "Low";
                 if (rid < 0x2010) return "Medium";
