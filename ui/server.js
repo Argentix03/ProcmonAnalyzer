@@ -593,6 +593,21 @@ const RESEARCH_PROMPTS = [
 ];
 
 // API: List available research prompts (catalog only — no body payload)
+// API: read-surface audits (read_surfaces_audit.json / device_read_surfaces.json / read_surfaces.json).
+// Static, read-only: serves whatever the Enrich-ReadSurfaces / Probe-HidSurface / parser stages produced.
+app.get('/api/read-surfaces', (req, res) => {
+    const feeds = {};
+    for (const name of ['read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json']) {
+        const filePath = path.join(ROOT_DIR, name);
+        if (!fs.existsSync(filePath)) continue;
+        try {
+            feeds[name] = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        } catch (e) {
+            feeds[name] = { error: e.message };
+        }
+    }
+    res.json({ success: true, feeds });
+});
 app.get('/api/research-prompts', (req, res) => {
     const list = RESEARCH_PROMPTS.map(p => {
         const filePath = path.join(ROOT_DIR, p.file);
