@@ -57,6 +57,34 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    const runEnrichBtn = document.getElementById('runEnrichBtn');
+    const enrichStatus = document.getElementById('enrichStatus');
+    if (runEnrichBtn) {
+        runEnrichBtn.addEventListener('click', async () => {
+            const project = (projectSelect && projectSelect.value) ? projectSelect.value : '';
+            runEnrichBtn.disabled = true;
+            if (enrichStatus) enrichStatus.textContent = 'Running enrichment (catalog, handle audit, read surfaces, system permissions)...';
+            try {
+                const res = await fetch('/api/enrich', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ project: project, systemPermissions: true })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const parts = (data.results || []).map(r => r.step + ' (' + r.seconds + 's)');
+                    if (enrichStatus) enrichStatus.textContent = 'Done: ' + parts.join(', ');
+                } else {
+                    const bad = (data.results || []).filter(r => !r.ok).map(r => r.step + ': ' + (r.error || 'failed'));
+                    if (enrichStatus) enrichStatus.textContent = 'Partial: ' + (bad.join('; ') || data.error || 'failed');
+                }
+            } catch (e) {
+                if (enrichStatus) enrichStatus.textContent = 'Enrichment failed: ' + e.message;
+            } finally {
+                runEnrichBtn.disabled = false;
+            }
+        });
+    }
     if (closeScriptModal) {
         closeScriptModal.addEventListener('click', () => {
             scriptModal.classList.add('hidden');

@@ -292,6 +292,13 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
             res.write(JSON.stringify({ status: "streaming", message: "Device handle audit..." }) + "\n");
             const deviceHandlesPath = runDeviceHandleAudit(projPath);
             res.write(JSON.stringify({ status: "streaming", message: deviceHandlesPath ? "Device handle audit complete." : "Device handle audit skipped (no device handles / not permitted)." }) + "\n");
+            try {
+                execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ENRICH_SCRIPTS.readSurfaces,
+                    '-OutputPath', path.join(projPath, 'read_surfaces_audit.json'), '-Silent'], { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
+                res.write(JSON.stringify({ status: "streaming", message: "Read-surface enrichment complete." }) + "\n");
+            } catch (e) {
+                console.error('[ReadSurfacesEnrich] failed:', e.message);
+            }
 
             res.write(JSON.stringify({ status: "streaming", message: "Initializing Heuristic Analyzer..." }) + "\n");
             // 3. Run Analyzer on the newly generated writable_paths.json (+ handle audit)
@@ -737,18 +744,65 @@ const RESEARCH_PROMPTS = [
 // API: List available research prompts (catalog only — no body payload)
 // API: read-surface audits (read_surfaces_audit.json / device_read_surfaces.json / read_surfaces.json).
 // Static, read-only: serves whatever the Enrich-ReadSurfaces / Probe-HidSurface / parser stages produced.
-app.get('/api/read-surfaces', (req, res) => {
-    const feeds = {};
-    for (const name of ['read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json']) {
-        const filePath = path.join(ROOT_DIR, name);
-        if (!fs.existsSync(filePath)) continue;
+const ENRICH_SCRIPTS = {
+    catalog: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Probe-HidSurface.ps1'),
+    handles: DEVICE_HANDLE_SCRIPT,
+    readSurfaces: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'EnrichReadSurfaces.ps1'),
+    systemPermissions: path.join(ROOT_DIR, 'skills', 'Enrich-SystemPermissions', 'scripts', 'EnrichSystemPermissions.ps1')
+};
+
+// Runs the read-side enrichers into a project dir. Each step is independent: a failure is
+// reported, not fatal.
+function runEnrichment(dir, opts) {
+    const results = [];
+    const step = (name, script, args, timeout) => {
+        const t0 = Date.now();
         try {
-            feeds[name] = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args], { cwd: ROOT_DIR, timeout, windowsHide: true });
+            results.push({ step: name, ok: true, seconds: Math.round((Date.now() - t0) / 1000) });
         } catch (e) {
-            feeds[name] = { error: e.message };
+            results.push({ step: name, ok: false, seconds: Math.round((Date.now() - t0) / 1000), error: String(e.message).slice(0, 300) });
+        }
+    };
+    step('hid_catalog', ENRICH_SCRIPTS.catalog, ['-OutputPath', path.join(dir, 'hid_device_catalog.json'), '-Silent'], 120000);
+    step('device_handles', ENRICH_SCRIPTS.handles, ['-OutputPath', path.join(dir, 'device_handles.json'), '-DeviceCatalogPath', path.join(dir, 'hid_device_catalog.json'), '-TimeoutSeconds', '120', '-Silent'], 200000);
+    step('read_surfaces', ENRICH_SCRIPTS.readSurfaces, ['-OutputPath', path.join(dir, 'read_surfaces_audit.json'), '-Silent'], 180000);
+    if (opts && opts.systemPermissions) {
+        step('system_permissions', ENRICH_SCRIPTS.systemPermissions, ['-OutputPath', path.join(dir, 'system_permissions_audit.json'), '-SkipWmi', '-Silent'], 180000);
+    }
+    return results;
+}
+
+app.post('/api/enrich', (req, res) => {
+    try {
+        const project = sanitizeProjectName(String((req.body || {}).project || ''));
+        const dir = project ? path.join(PROJECTS_DIR, project) : ROOT_DIR;
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const results = runEnrichment(dir, { systemPermissions: !!(req.body || {}).systemPermissions });
+        res.json({ success: results.every(r => r.ok), dir, results });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+app.get('/api/read-surfaces', (req, res) => {
+    const project = sanitizeProjectName(String((req.query || {}).project || ''));
+    const dirs = [];
+    if (project) dirs.push(path.join(PROJECTS_DIR, project));
+    dirs.push(ROOT_DIR);
+    const feeds = {};
+    for (const dir of dirs) {
+        for (const name of ['read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json']) {
+            if (feeds[name]) continue;
+            const filePath = path.join(dir, name);
+            if (!fs.existsSync(filePath)) continue;
+            try {
+                feeds[name] = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+            } catch (e) {
+                feeds[name] = { error: e.message };
+            }
         }
     }
-    res.json({ success: true, feeds });
+    res.json({ success: true, project: project || null, feeds });
 });
 // API: run the point-in-time device-handle audit on demand.
 app.post('/api/device-handles/audit', (req, res) => {
