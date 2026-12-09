@@ -1072,6 +1072,9 @@ document.addEventListener('DOMContentLoaded', () => {
             modalResearchPromptRow.style.display = 'none';
             return;
         }
+        // The point-in-time vs trace-time boundary only applies to device/handle primitives.
+        const helpEl = document.getElementById('modalResearchPromptHelp');
+        if (helpEl) helpEl.style.display = /device|handle/i.test(primitive) ? 'inline-flex' : 'none';
         fetch('/api/research-prompts/match', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
