@@ -37,6 +37,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const saveApiBtn = document.getElementById('saveApiBtn');
     const tokensUsedStat = document.getElementById('tokensUsedStat');
     const modelSelect = document.getElementById('modelSelect');
+    const providerSelect = document.getElementById('providerSelect');
+    const providerHint = document.getElementById('providerHint');
 
     const triggerAIBtn = document.getElementById('triggerAIBtn');
     const tokenWarnModal = document.getElementById('tokenWarnModal');
@@ -96,8 +98,21 @@ document.addEventListener('DOMContentLoaded', () => {
     let dataCognitive = [];
     let cognitiveView = [];
     let activeModalItem = null;
-    let savedApiKey = localStorage.getItem('gemini_api_key') || '';
-    let tokensUsed = parseInt(localStorage.getItem('gemini_tokens_used')) || 0;
+    const AI_PROVIDER_INFO = {
+        gemini:    { label: 'Gemini',   hint: 'Get a key at', link: 'https://aistudio.google.com/app/apikey', linkText: 'Google AI Studio', def: 'gemini-2.5-flash' },
+        openai:    { label: 'OpenAI',   hint: 'Create a key at', link: 'https://platform.openai.com/api-keys', linkText: 'OpenAI API keys', def: 'gpt-4o-mini' },
+        anthropic: { label: 'Claude',   hint: 'Create a key at', link: 'https://console.anthropic.com/settings/keys', linkText: 'Anthropic console', def: 'claude-sonnet-4-5' },
+        deepseek:  { label: 'DeepSeek', hint: 'Create a key at', link: 'https://platform.deepseek.com/api_keys', linkText: 'DeepSeek platform', def: 'deepseek-chat' }
+    };
+    let aiProvider = localStorage.getItem('ai_provider') || 'gemini';
+    let savedApiKey = localStorage.getItem('ai_api_key_' + aiProvider) || localStorage.getItem('gemini_api_key') || '';
+    function updateProviderHint() {
+        const info = AI_PROVIDER_INFO[aiProvider] || AI_PROVIDER_INFO.gemini;
+        if (providerHint) {
+            providerHint.innerHTML = info.hint + ' <a href="' + info.link + '" target="_blank" rel="noopener" style="color:var(--accent);">' + info.linkText + '</a>.';
+        }
+    }
+    let tokensUsed = parseInt(localStorage.getItem('ai_tokens_used')) || 0;
 
     function escapeHtml(str) {
         if (str === null || str === undefined) return '';
@@ -116,28 +131,27 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Fetch models if connected
-    function loadModels(key) {
+    function loadModels(provider, key) {
         if (!key) return;
-        
-        const preferredModel = localStorage.getItem('gemini_selected_model');
+        provider = provider || aiProvider;
+        const preferredModel = localStorage.getItem('ai_model_' + provider);
         modelSelect.innerHTML = '<option>Loading models...</option>';
         fetch('/api/models', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ apiKey: key })
+            body: JSON.stringify({ provider: provider, apiKey: key })
         }).then(r => r.json()).then(d => {
             if (d.success) {
                 modelSelect.innerHTML = '';
+                const def = (AI_PROVIDER_INFO[provider] || {}).def;
                 d.models.forEach(m => {
                     const opt = document.createElement('option');
                     opt.value = m.id; opt.textContent = m.name;
-                    
                     if (preferredModel && m.id === preferredModel) {
                         opt.selected = true;
-                    } else if (!preferredModel && (m.id === 'gemini-2.5-flash' || m.id === 'gemini-2.0-flash' || m.id === 'gemini-1.5-flash')) {
+                    } else if (!preferredModel && def && m.id === def) {
                         opt.selected = true;
                     }
-                    
                     modelSelect.appendChild(opt);
                 });
             } else {
@@ -149,14 +163,35 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     modelSelect.addEventListener('change', (e) => {
-        localStorage.setItem('gemini_selected_model', e.target.value);
+        localStorage.setItem('ai_model_' + aiProvider, e.target.value);
     });
 
+    if (providerSelect) {
+        providerSelect.value = aiProvider;
+        providerSelect.addEventListener('change', () => {
+            aiProvider = providerSelect.value;
+            localStorage.setItem('ai_provider', aiProvider);
+            savedApiKey = localStorage.getItem('ai_api_key_' + aiProvider) || '';
+            apiKeyInput.value = savedApiKey;
+            updateProviderHint();
+            if (savedApiKey) {
+                apiStatus.textContent = "Connected";
+                apiStatus.style.color = "#50fa7b";
+                loadModels(aiProvider, savedApiKey);
+            } else {
+                apiStatus.textContent = "Missing Key";
+                apiStatus.style.color = "#f03e3e";
+                modelSelect.innerHTML = '<option>Awaiting Valid Key</option>';
+            }
+        });
+    }
+
     // Init Logic
+    updateProviderHint();
     if (savedApiKey) {
         apiStatus.textContent = "Connected";
         apiStatus.style.color = "#50fa7b";
-        loadModels(savedApiKey);
+        loadModels(aiProvider, savedApiKey);
     }
     tokensUsedStat.textContent = tokensUsed.toLocaleString();
 
@@ -739,7 +774,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // API MODALS & SAVING
     apiBtn.addEventListener('click', () => {
+        if (providerSelect) providerSelect.value = aiProvider;
         apiKeyInput.value = savedApiKey;
+        updateProviderHint();
         apiModal.classList.remove('hidden');
     });
     
@@ -750,13 +787,13 @@ document.addEventListener('DOMContentLoaded', () => {
     saveApiBtn.addEventListener('click', () => {
         const key = apiKeyInput.value.trim();
         if (key) {
-            localStorage.setItem('gemini_api_key', key);
+            localStorage.setItem('ai_api_key_' + aiProvider, key);
             savedApiKey = key;
             apiStatus.textContent = "Connected";
             apiStatus.style.color = "#50fa7b";
-            loadModels(key);
+            loadModels(aiProvider, key);
         } else {
-            localStorage.removeItem('gemini_api_key');
+            localStorage.removeItem('ai_api_key_' + aiProvider);
             savedApiKey = '';
             apiStatus.textContent = "Missing Key";
             apiStatus.style.color = "#f03e3e";
@@ -770,7 +807,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     triggerAIBtn.addEventListener('click', () => {
         if (!savedApiKey) {
-            alert("You must configure your Gemini API Key in the settings first!");
+            alert("You must configure an AI provider API key in the settings first!");
             document.getElementById('openSettingsBtn').click();
             return;
         }
@@ -781,7 +818,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('warnCount').textContent = count.toLocaleString();
             
             const selEl = document.getElementById('modelSelect');
-            const modelName = selEl.options[selEl.selectedIndex] ? selEl.options[selEl.selectedIndex].text : 'Gemini AI';
+            const modelName = selEl.options[selEl.selectedIndex] ? selEl.options[selEl.selectedIndex].text : (AI_PROVIDER_INFO[aiProvider] || {label:'AI'}).label;
             document.getElementById('warnModelName').textContent = modelName;
             
             const estTokens = count * 140;
@@ -792,7 +829,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('singleAnalyzeBtn').addEventListener('click', () => {
         if (!savedApiKey) {
-            alert("You must configure your Gemini API Key in the settings first!");
+            alert("You must configure an AI provider API key in the settings first!");
             document.getElementById('openSettingsBtn').click();
             return;
         }
@@ -801,7 +838,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('detailsModal').classList.add('hidden');
             
             const selEl = document.getElementById('modelSelect');
-            const modelName = selEl.options[selEl.selectedIndex] ? selEl.options[selEl.selectedIndex].text : 'Gemini AI';
+            const modelName = selEl.options[selEl.selectedIndex] ? selEl.options[selEl.selectedIndex].text : (AI_PROVIDER_INFO[aiProvider] || {label:'AI'}).label;
             document.getElementById('warnModelName').textContent = modelName;
             
             document.getElementById('warnCount').textContent = "1";
@@ -1069,7 +1106,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const el = document.getElementById(prefix + item.OrigIdx);
             if (el) {
                 el.style.borderLeft = "3px solid var(--accent)";
-                el.innerHTML = `<div class="spinner" style="width:14px; height:14px; margin:0; border-width:2px; display:inline-block;"></div> <span style="font-size:0.85rem; color:var(--text-muted);">Analyzing via Gemini...</span>`;
+                el.innerHTML = `<div class="spinner" style="width:14px; height:14px; margin:0; border-width:2px; display:inline-block;"></div> <span style="font-size:0.85rem; color:var(--text-muted);">Analyzing via ${(AI_PROVIDER_INFO[aiProvider] || {label:'AI'}).label}...</span>`;
             }
         });
 
@@ -1081,6 +1118,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ 
+                    provider: aiProvider,
                     apiKey: savedApiKey, 
                     modelId: document.getElementById('modelSelect').value,
                     queue: aiAnalysisQueue 
@@ -1176,9 +1214,9 @@ document.addEventListener('DOMContentLoaded', () => {
                             const loadingMsg = document.getElementById('loadingMsg');
                             if(loadingMsg) loadingMsg.textContent = "Stream interrupted by API Error.";
                         } else if (payload.type === 'done') {
-                            let oldTotal = parseInt(localStorage.getItem('gemini_tokens_used')) || 0;
+                            let oldTotal = parseInt(localStorage.getItem('ai_tokens_used')) || 0;
                             let newTotal = oldTotal + payload.finalTokens;
-                            localStorage.setItem('gemini_tokens_used', newTotal);
+                            localStorage.setItem('ai_tokens_used', newTotal);
                             tokensUsedStat.textContent = newTotal.toLocaleString();
                             triggerAIBtn.classList.remove('hidden');
                             

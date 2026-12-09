@@ -43,8 +43,8 @@
             <div class="api-card" id="openSettingsBtn"
                 style="cursor:pointer; background: var(--bg-card); padding: 1rem; border-radius: 8px; border: 1px dashed var(--accent); margin-top: 10px; display:flex; justify-content: space-between; align-items: center; transition: all 0.2s;">
                 <div>
-                    <span class="label" style="font-size:0.8rem; color:var(--text-muted); display:block;">Gemini
-                        AI</span>
+                    <span class="label" style="font-size:0.8rem; color:var(--text-muted); display:block;">AI
+                        Provider</span>
                     <span class="value" id="apiStatus"
                         style="font-weight:600; font-size: 0.9rem; color:#f03e3e;">Missing Key</span>
                 </div>
@@ -187,7 +187,7 @@
                             Filter</button>
                         <button id="triggerAIBtn" class="ai-btn hidden"
                             style="background:var(--accent); color:#fff; border:none; padding:10px 15px; border-radius:6px; font-weight:600; cursor:pointer;">Analyze
-                            using Gemini</button>
+                            using AI</button>
                     </div>
                     <div class="items-list" id="cognitiveList">
                         <div class="empty-state">No cognitive queue tasks loaded.</div>
@@ -548,17 +548,28 @@
     <div class="modal-overlay hidden" id="apiModal">
         <div class="modal-content">
             <button class="close-btn" id="closeApiModal">&times;</button>
-            <h3 class="modal-title">Gemini API Settings</h3>
+            <h3 class="modal-title">AI Provider Settings</h3>
             <p style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 20px;">
-                Get your free API Key from <a href="https://aistudio.google.com/app/apikey" target="_blank"
-                    style="color:var(--accent);">Google AI Studio</a>.
+                Bring your own key. Keys are stored in this browser only and sent to the selected provider.
+                <span id="providerHint" style="display:block; margin-top:6px;"></span>
             </p>
+
+            <div class="detail-group" style="margin-bottom:16px;">
+                <label>Provider</label>
+                <select id="providerSelect"
+                    style="width:100%; height:40px; background: #000; border: 1px solid #222; color: #fff; padding: 0 10px; border-radius: 6px; cursor:pointer;">
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                    <option value="deepseek">DeepSeek</option>
+                </select>
+            </div>
 
             <div class="detail-group">
                 <label>API Key</label>
                 <input type="password" id="apiKeyInput"
                     style="width:100%; appearance:none; background: #000; border: 1px solid #222; color: #fff; padding: 10px; border-radius: 6px; font-family: monospace;"
-                    placeholder="AIzaSy...">
+                    placeholder="Paste the provider API key">
             </div>
 
             <div class="detail-group" style="margin-top:20px;">

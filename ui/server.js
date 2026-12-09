@@ -350,31 +350,137 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
     res.status(400).json({ error: 'Unsupported file format. Please upload .json or .csv' });
 });
 
+// ── AI provider abstraction ──────────────────────────────────────────────────
+// Gemini keeps its SDK; OpenAI/DeepSeek share the OpenAI-compatible chat API; Anthropic uses
+// its messages API. Keys can come from the request (UI) or the environment.
+const AI_PROVIDERS = {
+    gemini: {
+        id: 'gemini', label: 'Google Gemini', keyEnv: 'GEMINI_API_KEY',
+        models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+    },
+    openai: {
+        id: 'openai', label: 'OpenAI', keyEnv: 'OPENAI_API_KEY', base: 'https://api.openai.com/v1',
+        models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1']
+    },
+    anthropic: {
+        id: 'anthropic', label: 'Anthropic Claude', keyEnv: 'ANTHROPIC_API_KEY', base: 'https://api.anthropic.com/v1',
+        models: ['claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-opus-4-1', 'claude-3-5-sonnet-latest']
+    },
+    deepseek: {
+        id: 'deepseek', label: 'DeepSeek', keyEnv: 'DEEPSEEK_API_KEY', base: 'https://api.deepseek.com/v1',
+        models: ['deepseek-chat', 'deepseek-reasoner']
+    }
+};
+
+function resolveProvider(name) {
+    return Object.prototype.hasOwnProperty.call(AI_PROVIDERS, name) ? name : 'gemini';
+}
+
+function providerKey(provider, apiKey) {
+    return (apiKey && String(apiKey).trim()) || process.env[AI_PROVIDERS[provider].keyEnv] || '';
+}
+
+// Returns { text, tokens }. Throws an Error carrying .status on HTTP failure so the existing
+// 429/backoff loop keeps working across providers.
+async function callAI(provider, apiKey, modelId, prompt) {
+    const cfg = AI_PROVIDERS[provider];
+    const model = modelId || cfg.models[0];
+
+    if (provider === 'gemini') {
+        const genAI = new GoogleGenerativeAI(apiKey);
+        const gm = genAI.getGenerativeModel({ model });
+        const result = await gm.generateContent(prompt);
+        const tokens = (result.response.usageMetadata && result.response.usageMetadata.totalTokenCount) || 150;
+        return { text: result.response.text(), tokens };
+    }
+
+    if (provider === 'anthropic') {
+        const res = await fetch(`${cfg.base}/messages`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': apiKey,
+                'anthropic-version': '2023-06-01'
+            },
+            body: JSON.stringify({ model, max_tokens: 8192, messages: [{ role: 'user', content: prompt }] })
+        });
+        if (!res.ok) {
+            const e = new Error(`${cfg.label} API ${res.status}: ${(await res.text()).slice(0, 300)}`);
+            e.status = res.status;
+            throw e;
+        }
+        const data = await res.json();
+        const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+        const tokens = (data.usage && ((data.usage.input_tokens || 0) + (data.usage.output_tokens || 0))) || 150;
+        return { text, tokens };
+    }
+
+    // OpenAI-compatible (OpenAI, DeepSeek)
+    const res = await fetch(`${cfg.base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+        body: JSON.stringify({
+            model,
+            temperature: 0,
+            messages: [{ role: 'user', content: prompt }]
+        })
+    });
+    if (!res.ok) {
+        const e = new Error(`${cfg.label} API ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        e.status = res.status;
+        throw e;
+    }
+    const data = await res.json();
+    const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+    const tokens = (data.usage && data.usage.total_tokens) || 150;
+    return { text, tokens };
+}
+
+// API: provider catalog for the settings modal.
+app.get('/api/ai/providers', (req, res) => {
+    res.json({
+        success: true,
+        providers: Object.values(AI_PROVIDERS).map(p => ({ id: p.id, label: p.label, models: p.models }))
+    });
+});
 app.post('/api/models', async (req, res) => {
-    const { apiKey } = req.body;
+    const provider = resolveProvider(req.body.provider);
+    const apiKey = providerKey(provider, req.body.apiKey);
     if (!apiKey) return res.status(401).json({ error: "Missing API Key" });
 
     try {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
-        if (!response.ok) throw new Error("API Error: Valid Key Required");
+        if (provider === 'gemini') {
+            const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+            if (!response.ok) throw new Error("API Error: Valid Key Required");
+            const data = await response.json();
+            const validModels = (data.models || [])
+                .filter(m => m.supportedGenerationMethods && m.supportedGenerationMethods.includes('generateContent'))
+                .map(m => ({ id: m.name.replace('models/', ''), name: m.displayName || m.name, version: m.version }));
+            return res.json({ success: true, provider, models: validModels });
+        }
 
+        const cfg = AI_PROVIDERS[provider];
+        const headers = provider === 'anthropic'
+            ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
+            : { 'Authorization': `Bearer ${apiKey}` };
+        const response = await fetch(`${cfg.base}/models`, { headers });
+        if (!response.ok) throw new Error(`${cfg.label} API Error: valid key required (HTTP ${response.status})`);
         const data = await response.json();
-        const validModels = (data.models || [])
-            .filter(m => m.supportedGenerationMethods && m.supportedGenerationMethods.includes('generateContent'))
-            .map(m => ({
-                id: m.name.replace('models/', ''),
-                name: m.displayName || m.name,
-                version: m.version
-            }));
-
-        res.json({ success: true, models: validModels });
+        const list = (data.data || data.models || []).map(m => ({
+            id: m.id || m.name,
+            name: m.display_name || m.displayName || m.id || m.name
+        }));
+        const validModels = list.length ? list : cfg.models.map(id => ({ id, name: id }));
+        res.json({ success: true, provider, models: validModels });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
 });
 
 app.post('/api/analyze-stream', async (req, res) => {
-    const { apiKey, modelId, queue } = req.body;
+    const provider = resolveProvider(req.body.provider);
+    const apiKey = providerKey(provider, req.body.apiKey);
+    const { modelId, queue } = req.body;
     if (!apiKey) return res.status(401).json({ error: "Missing API Key" });
     if (!queue || !Array.isArray(queue)) return res.status(400).json({ error: "Invalid queue array" });
 
@@ -384,8 +490,7 @@ app.post('/api/analyze-stream', async (req, res) => {
     res.setHeader('Connection', 'keep-alive');
 
     try {
-        const genAI = new GoogleGenerativeAI(apiKey);
-        const model = genAI.getGenerativeModel({ model: modelId || "gemini-2.5-flash" });
+        // Provider is selected in the UI; the prompt below is provider-agnostic.
 
         // Chunking the queue into larger groups of 150 to heavily preserve rate limits (15 RPM free tier)
         let tokensUsed = 0;
@@ -419,16 +524,9 @@ Return a raw JSON array of objects with the exact same fields as input, replacin
 
             while (!success && retries < 3) {
                 try {
-                    const result = await model.generateContent(prompt);
-                    let responseText = result.response.text().trim();
-
-                    let tokensForThisChunk = 0;
-                    if (result.response.usageMetadata && result.response.usageMetadata.totalTokenCount) {
-                        tokensForThisChunk = result.response.usageMetadata.totalTokenCount;
-                    } else {
-                        tokensForThisChunk = 150; // fallback arbitrary guess
-                    }
-                    tokensUsed += tokensForThisChunk;
+                    const aiResult = await callAI(provider, apiKey, modelId, prompt);
+                    let responseText = String(aiResult.text || '').trim();
+                    tokensUsed += (aiResult.tokens || 150);
                     let jsonStr = responseText;
                     
                     // Fallback to strip markdown if present

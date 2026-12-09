@@ -23,7 +23,7 @@ It is built specifically to *not* miss good leads and *not* spam you with the we
 - **20+ exploitation primitives** including (new in rev 2): COM hijack, env-var hijack (SilentCleanup), App Execution Alias squat, PowerShell profile sinks, Electron `app.asar` tamper, `desktop.ini`/`.url`/`.theme` NTLM coercion, IFEO/AeDebug/Service-binary-path ACL anomalies, scheduled-task plant.
 - **Six built-in research prompts** for downstream agents: LPE, UAC Bypass, RCE / Lateral, Proxy Execution / LOLBin, Admin -> SYSTEM / Kernel, Read-Side Disclosure.
 - **Project Workspaces** for isolating different traces.
-- **Optional Gemini cognitive analysis** via the UI.
+- **Optional cognitive analysis** via the UI (Gemini, OpenAI, Claude, or DeepSeek - bring your own key; server-side env fallback: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`).
 - **Skill-based usage** — works fully agent-driven via `skills/Parse-ProcmonWriteables/SKILL.md` even without the UI.
 
 ## UI Setup
@@ -71,7 +71,19 @@ The analyzer makes no assumptions about drive letters, account names, locales, o
 - **Profile assumptions are heuristic.** `%USERPROFILE%`-style paths are matched by pattern for severity heuristics only; relocated profiles or redirected `ProgramData` can change a verdict, so treat `IsUserOnlyConsumer` / own-profile filters as heuristics rather than facts.
 - **Volume mapping at capture time.** If you capture with the ETW path, keep the generated `NativeWritablePaths.csv` with its `\Device\HarddiskVolumeN` mapping intact (the parser rebuilds it from `QueryDosDevice`), or re-capture on the target host.
 
-## Agent-Driven Local Workflow (no UI / no Gemini)
+## AI Provider Settings (UI)
+
+Open the settings card in the top-right and choose a provider, paste its API key, then pick a model. Keys are stored in the browser (`localStorage`), never written to the project. If a key is omitted, the server falls back to the matching environment variable (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`).
+
+| Provider | Endpoint | Notes |
+|---|---|---|
+| Google Gemini | `generativelanguage.googleapis.com` (SDK) | free tier; 429 back-off built in |
+| OpenAI | `api.openai.com/v1` | chat completions, models listed live |
+| Anthropic Claude | `api.anthropic.com/v1` | messages API, `max_tokens` 8192 |
+| DeepSeek | `api.deepseek.com/v1` | OpenAI-compatible chat completions |
+
+`GET /api/ai/providers` returns the provider/model catalog; `POST /api/models` and `POST /api/analyze-stream` take a `provider` field.
+## Agent-Driven Local Workflow (no UI / no LLM key)
 
 Point a terminal agent (Claude Code, Antigravity) at the parsing skill:
 
