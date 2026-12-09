@@ -58,26 +58,56 @@ function table(rows, cols) {
 function renderFeed(name, feed) {
   let html = '<section><h2>' + esc(name) + '</h2>';
   if (feed && feed.error) { return html + '<p class="empty">Parse error: ' + esc(feed.error) + '</p></section>'; }
+
+  // HID device-handle audit: who holds a device handle right now (point-in-time).
+  if (feed && Array.isArray(feed.DeviceHandles)) {
+    const rows = feed.DeviceHandles;
+    html += '<div class="counts">' + rows.length + ' device handle(s)' + (feed.Elevated === false ? ' - standard user coverage only' : '') + '</div>';
+    html += table(rows, [
+      { label: 'Process', render: r => esc(r.ProcessName) + ' (' + esc(r.ProcessId) + ')' },
+      { label: 'Integrity', render: r => esc(r.Integrity) },
+      { label: 'Session', render: r => esc(r.SessionId) + (r.SameSessionAsConsole === true ? ' (console)' : r.SameSessionAsConsole === false ? ' (cross-session)' : '') },
+      { label: 'Read', render: r => (r.ReadAccess ? 'yes' : 'no') },
+      { label: 'Access', render: r => esc(r.GrantedAccess) },
+      { label: 'Device', cls: 'path', render: r => esc(r.DeviceKey || r.ObjectName) }
+    ]);
+    return html + '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(feed, null, 2)) + '</pre></details></section>';
+  }
+
+  // HID catalog: what the probe found per collection (context, not evidence).
+  if (feed && Array.isArray(feed.ReadSurfaces) && feed.ReadSurfaces.length && feed.ReadSurfaces[0].DeviceKey) {
+    html += '<div class="counts">' + feed.ReadSurfaces.length + ' HID collection(s)' + (feed.Elevated === false ? ' - standard user coverage only' : '') + '</div>';
+    html += table(feed.ReadSurfaces, [
+      { label: 'Device', cls: 'path', render: r => esc(r.DeviceKey) },
+      { label: 'Usage', render: r => esc(r.UsagePage) + '/' + esc(r.Usage) },
+      { label: 'Class', render: r => esc(r.TlcClass || '') },
+      { label: 'Mirror', render: r => (r.MirrorSignature ? 'yes' : 'no') },
+      { label: 'Can read', render: r => (r.CanRead ? 'yes' : 'no') },
+      { label: 'Product', render: r => esc(r.Product || '') }
+    ]);
+    return html + '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(feed, null, 2)) + '</pre></details></section>';
+  }
+
   const leads = feed && feed.DirectLeads ? feed.DirectLeads : null;
   const surfaces = Array.isArray(feed) ? feed : (feed && feed.ReadSurfaces ? feed.ReadSurfaces : null);
   if (leads) {
     html += '<div class="counts">' + leads.length + ' lead(s)</div>';
-    html += table(leads, [
+    html += leads.length ? table(leads, [
       { label: 'Severity', render: r => sev(r.Severity) },
       { label: 'Primitive', render: r => esc(r.ExploitPrimitive) },
       { label: 'Readable from', render: r => esc(r.ReadableFrom) },
       { label: 'Path', cls: 'path', render: r => esc(r.Path) }
-    ]);
+    ]) : '<p class="empty">No credential/read-surface leads found on this host.</p>';
   }
   if (surfaces) {
     html += '<div class="counts">' + surfaces.length + ' surface(s)</div>';
-    html += table(surfaces, [
+    html += surfaces.length ? table(surfaces, [
       { label: 'Kind', render: r => esc(r.SurfaceKind || r.TlcClass || '') },
       { label: 'Class', render: r => esc(r.SecretClass || r.UsagePage || '') },
       { label: 'Readable from', render: r => esc(r.ReadableFrom) },
       { label: 'Read', render: r => (r.CanRead === undefined ? esc(r.ReadableByLowPriv) : (r.CanRead ? 'yes' : 'no')) },
       { label: 'Path', cls: 'path', render: r => esc(r.Path || r.InterfacePath) }
-    ]);
+    ]) : '<p class="empty">No readable credential surfaces found on this host.</p>';
   }
   if (!leads && !surfaces) html += '<p class="empty">Unrecognised feed shape.</p>';
   html += '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(feed, null, 2)) + '</pre></details></section>';

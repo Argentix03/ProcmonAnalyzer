@@ -183,6 +183,35 @@ if (Test-Path -LiteralPath $inetpub) {
         Select-Object -First 200 | ForEach-Object { Add-Candidate $_.FullName }
 }
 
+# User-profile credential surfaces (SSH keys, git/cloud tokens, KeePass, RDP, app secrets).
+$profileRoots = New-Object System.Collections.Generic.List[string]
+if ($env:USERPROFILE) { [void]$profileRoots.Add($env:USERPROFILE) }
+$usersDir = Join-Path $sysDrive 'Users'
+if (Test-Path -LiteralPath $usersDir) {
+    Get-ChildItem -LiteralPath $usersDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @('Public', 'Default', 'Default User', 'All Users') } |
+        Select-Object -First 25 | ForEach-Object { [void]$profileRoots.Add($_.FullName) }
+}
+$profileFiles = @(
+    '.ssh\id_rsa', '.ssh\id_dsa', '.ssh\id_ecdsa', '.ssh\id_ed25519', '.ssh\config',
+    '.git-credentials', '.netrc', '.pgpass', '.my.cnf', '.env',
+    '.aws\credentials', '.kube\config', '.docker\config.json'
+)
+foreach ($prof in ($profileRoots | Select-Object -Unique)) {
+    foreach ($rel in $profileFiles) { Add-Candidate (Join-Path $prof $rel) }
+    foreach ($pat in @('*.kdbx', '*.pem', '*.pvk', '*.pfx', '*.rdp', '*.ovpn', '*.key')) {
+        Get-ChildItem -LiteralPath $prof -Recurse -Depth 3 -Filter $pat -File -ErrorAction SilentlyContinue |
+            Select-Object -First 100 | ForEach-Object { Add-Candidate $_.FullName }
+    }
+    Get-ChildItem -LiteralPath $prof -Recurse -Depth 3 -Include '*credential*', '*secret*', '*password*', 'unattend*.xml' -File -ErrorAction SilentlyContinue |
+        Select-Object -First 100 | ForEach-Object { Add-Candidate $_.FullName }
+}
+
+# ProgramData application configs (bounded: depth 3, 1500 files).
+if (Test-Path -LiteralPath $programData) {
+    Get-ChildItem -LiteralPath $programData -Recurse -Depth 3 -Include '*.config', '*.xml', '*.json', '*.ini', '*.env' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Length -lt 2MB } | Select-Object -First 1500 | ForEach-Object { Add-Candidate $_.FullName }
+}
 $uniqueCandidates = $fileCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Sort-Object -Unique
 
 # Operator-supplied extras (offline image roots, custom app directories, test fixtures).

@@ -791,7 +791,7 @@ app.get('/api/read-surfaces', (req, res) => {
     dirs.push(ROOT_DIR);
     const feeds = {};
     for (const dir of dirs) {
-        for (const name of ['read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json']) {
+        for (const name of ['read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json', 'hid_device_catalog.json', 'device_handles.json']) {
             if (feeds[name]) continue;
             const filePath = path.join(dir, name);
             if (!fs.existsSync(filePath)) continue;
