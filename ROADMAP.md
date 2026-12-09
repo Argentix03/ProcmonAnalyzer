@@ -328,6 +328,10 @@ A 154 MB ETW capture (Kernel-File, Kernel-Process, Kernel-Registry, Security-Aud
 
 Consequence: "which process read the keyboard-mirror device" cannot be answered from Kernel-File ETW. It requires a **handle-open** source that carries the device object name (ProcmonSecDrv Module 5, or a capture tool that resolves device objects). The parser and analyzer are already ready for the resulting `device_access.json`.
 
+**Procmon confirms the same blind spot.** A 57,058-event Procmon capture was taken over the same operation (22:10:30-22:10:41; reader PID 20044 active 22:10:35-22:10:38). The reader produced 10 `CreateFile` + 22 `ReadFile` on its script, PSReadLine history and CLR images - **no `CreateFile`/`ReadFile` on any device path**; `VID_1B1C` appears only in `Enum\USB` registry reads, and the only device-style `DeviceIoControl` is `\Device\Mup` (a file-system redirector). Procmon records FSD device I/O but not HID device objects.
+
+Verdict: **both available capture tools are blind to HID device reads.** The trace-driven device rule is correct but has no data source until Module 5 (or another handle-open source) exists.
+
 ## 6. Next-Gen MCP Ecosystem (Reversing, Debugging, and Usermode UI)
 
 Upgrading the agent's MCP toolbelt transforms `ProcmonAnalyzer` from a **trace triage tool** into an **autonomous vulnerability research & static+dynamic verification pipeline**.
