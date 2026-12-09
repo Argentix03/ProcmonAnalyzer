@@ -8,10 +8,10 @@
     [Parameter(Mandatory=$false)]
     [string]$SystemPermissionsPath,
 
-    # Optional static read-surface audit (Enrich-ReadSurfaces). Auto-detected next to the feed
-    # as read_surfaces_audit.json when omitted.
+    # Optional static read-surface audits (Enrich-ReadSurfaces). Auto-detected next to the feed
+    # as read_surfaces_audit.json and device_read_surfaces.json when omitted.
     [Parameter(Mandatory=$false)]
-    [string]$ReadSurfacePath,
+    [string[]]$ReadSurfacePath = @(),
 
     [switch]$Silent
 )
@@ -1714,17 +1714,22 @@ if ($null -ne $sysAudit -and $null -ne $sysAudit.DirectLeads) {
     }
 }
 
-# Merge static read-surface DirectLeads (credential files, registry secrets) if present.
-# This is the read-side counterpart of the write-oriented feed: disclosure primitives that
-# the trace never sees (a readable secret is not "consumed by a privileged process").
-if ([string]::IsNullOrWhiteSpace($ReadSurfacePath)) {
-    $autoReadPath = Join-Path $feedDir 'read_surfaces_audit.json'
-    if (Test-Path $autoReadPath) { $ReadSurfacePath = $autoReadPath }
+# Merge static read-surface DirectLeads (credential files, registry secrets, HID collections)
+# if present. This is the read-side counterpart of the write-oriented feed: disclosure
+# primitives that the trace never sees (a readable secret is not "consumed by a privileged
+# process", and a device read surface exists whether or not the trace captured an open).
+if ($null -eq $ReadSurfacePath -or $ReadSurfacePath.Count -eq 0) {
+    $ReadSurfacePath = @()
+    foreach ($autoName in @('read_surfaces_audit.json', 'device_read_surfaces.json')) {
+        $autoPath = Join-Path $feedDir $autoName
+        if (Test-Path $autoPath) { $ReadSurfacePath += $autoPath }
+    }
 }
-if (-not [string]::IsNullOrWhiteSpace($ReadSurfacePath) -and (Test-Path $ReadSurfacePath)) {
-    if (-not $Silent) { Write-Host "[*] Loading Read-Surface Audit: $ReadSurfacePath" -ForegroundColor Cyan }
+foreach ($rsp in @($ReadSurfacePath)) {
+    if ([string]::IsNullOrWhiteSpace($rsp) -or -not (Test-Path $rsp)) { continue }
+    if (-not $Silent) { Write-Host "[*] Loading Read-Surface Audit: $rsp" -ForegroundColor Cyan }
     try {
-        $readAudit = Get-Content $ReadSurfacePath -Raw | ConvertFrom-Json
+        $readAudit = Get-Content $rsp -Raw | ConvertFrom-Json
         $existingReadPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($hl in $hardcodedLeads) { [void]$existingReadPaths.Add([string]$hl.Path) }
         $addedRead = 0
@@ -1735,9 +1740,9 @@ if (-not [string]::IsNullOrWhiteSpace($ReadSurfacePath) -and (Test-Path $ReadSur
                 $addedRead++
             }
         }
-        if (-not $Silent) { Write-Host "    -> Merged $addedRead read-surface lead(s)" -ForegroundColor Gray }
+        if (-not $Silent) { Write-Host "    -> Merged $addedRead lead(s) from $(Split-Path $rsp -Leaf)" -ForegroundColor Gray }
     } catch {
-        Write-Warning "Failed to parse ReadSurfacePath '$ReadSurfacePath': $($_.Exception.Message)"
+        Write-Warning "Failed to parse ReadSurfacePath '$rsp': $($_.Exception.Message)"
     }
 }
 

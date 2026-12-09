@@ -7,7 +7,7 @@
 
 .DESCRIPTION
     The write-side pipeline asks "can a low-priv user plant here?". This skill asks the
-    complementary question: "can a low-priv user READ a secret here?" — i.e. credential
+    complementary question: "can a low-priv user READ a secret here?" - i.e. credential
     disclosure that enables LPE via credential reuse rather than code execution.
 
     100% static and read-only. It never copies, decrypts, or prints secret VALUES: it only
@@ -16,7 +16,7 @@
     `password 51:b:`) and the value is redacted.
 
     Every path is derived from environment variables (%SystemRoot%, %ProgramData%, %SystemDrive%,
-    %ProgramFiles%) — there are no host-specific literals. Missing locations are simply skipped.
+    %ProgramFiles%) - there are no host-specific literals. Missing locations are simply skipped.
 
     Process-memory read rights (PROCESS_VM_READ cross-IL) are owned by Enrich-SystemPermissions
     (`ProcessMemory_Read_CrossIL`), and named sections are owned by the trace parser (a section
@@ -70,11 +70,11 @@ function Write-Status([string]$msg) {
     if (-not $Silent) { Write-Host $msg -ForegroundColor Cyan }
 }
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 #  Read-right evaluation (perspective-aware, mirrors the parser's SID model)
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 
-# Well-known SIDs. Only SIDs are used — account NAMES are locale-dependent.
+# Well-known SIDs. Only SIDs are used - account NAMES are locale-dependent.
 $script:LowPrivSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4', 'S-1-2-1')
 $script:AppContainerSids = @('S-1-15-2-1', 'S-1-15-2-2', 'S-1-15-2-3')
 $script:AdminSids = @('S-1-5-32-544', 'S-1-5-32-548', 'S-1-5-32-549', 'S-1-5-32-550', 'S-1-5-32-551')
@@ -200,9 +200,9 @@ function Get-RegistryReadPerspectives {
     return (Get-ReadPerspectives -Sddl $sec.Sddl -RequiredMask 0x1)
 }
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 #  Secret classification
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 
 function Read-TextPrefix {
     param([string]$Path, [int]$MaxBytes = 262144)
@@ -259,9 +259,9 @@ function Get-SecretShape {
     return $null
 }
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 #  Candidate locations (all environment-derived; missing -> skipped)
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 
 $sysRoot      = $env:SystemRoot
 $sysDrive     = if ($env:SystemDrive) { $env:SystemDrive.TrimEnd('\') } else { 'C:' }
@@ -321,9 +321,9 @@ foreach ($inc in $IncludePath) {
 }
 $uniqueCandidates = @($uniqueCandidates) + @($fileCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }) | Sort-Object -Unique
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 #  Scan: files
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 
 $surfaces  = New-Object System.Collections.Generic.List[PSCustomObject]
 $directLeads = New-Object System.Collections.Generic.List[PSCustomObject]
@@ -392,7 +392,7 @@ if (-not $SkipFiles) {
         $reason = switch ($shape.SecretClass) {
             'Unattend_Credentials'   { 'Unattend/Sysprep answer file readable by a non-admin; it carries an auto-logon / local-account password in cleartext or DPAPI form. Reuse it for local admin or domain-joined escalation.' }
             'Unattend_File'          { 'Unattend/Sysprep answer file readable by a non-admin; audit for embedded credentials before assuming it is inert.' }
-            'GPO_cpassword'          { 'Group Policy Preferences XML with a cpassword value readable by a non-admin. The AES key is published by Microsoft (MS14-025) — decrypt to the plaintext credential.' }
+            'GPO_cpassword'          { 'Group Policy Preferences XML with a cpassword value readable by a non-admin. The AES key is published by Microsoft (MS14-025) - decrypt to the plaintext credential.' }
             'RegistryHiveCopy'       { 'SAM/SYSTEM/SECURITY hive copy readable by a non-admin; offline hash extraction yields local account NTLM hashes (and the boot key) without touching the live registry.' }
             'DomainDatabase'         { 'ntds.dit readable by a non-admin; domain credential database disclosure.' }
             'ApplicationConfig_Secret' { 'Web/application config readable by a non-admin and containing a password/connection-string/API-key marker; reuse against the backing service.' }
@@ -406,11 +406,11 @@ if (-not $SkipFiles) {
     }
 }
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 #  Scan: registry secrets
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 
-# Curated, vendor-agnostic well-known secret locations. Only SIDs/paths — no host literals.
+# Curated, vendor-agnostic well-known secret locations. Only SIDs/paths - no host literals.
 $registryCandidates = @(
     @{ Key = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; Value = 'DefaultPassword'; Class = 'PlaintextLogon'; Severity = 'Critical' },
     @{ Key = 'HKLM\SOFTWARE\RealVNC\WinVNC4';        Value = 'Password'; Class = 'VNC_Password'; Severity = 'High' },
@@ -475,9 +475,9 @@ if (-not $SkipRegistry) {
     }
 }
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 #  Output
-# ═══════════════════════════════════════════════════════════════════════════════
+# -------------------------------------------------------------------------------
 
 $sw.Stop()
 $out = [PSCustomObject]@{

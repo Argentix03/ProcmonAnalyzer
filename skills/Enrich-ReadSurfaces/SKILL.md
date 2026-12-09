@@ -12,14 +12,41 @@ The write-side pipeline answers *"can a low-priv user plant bytes here?"*. This 
 ## Usage
 
 ```powershell
-# Default well-known locations on this host
+# 1. Static secret scan (files + registry) - default well-known locations on this host
 .\scripts\EnrichReadSurfaces.ps1 -OutputPath .\read_surfaces_audit.json
 
 # Also scan an offline/mounted Windows image or a custom app directory
 .\scripts\EnrichReadSurfaces.ps1 -IncludePath 'D:\mounted-os', 'C:\inetpub' -OutputPath .\read_surfaces_audit.json
+
+# 2. HID device surface probe (generic: any peripheral, no VID/PID literals)
+.\scripts\Probe-HidSurface.ps1 -OutputPath .\device_read_surfaces.json
 ```
 
-`Analyze-ExecutionLeads.ps1 -JsonFeed writable_paths.json` auto-detects `read_surfaces_audit.json` next to the feed, or takes it explicitly via `-ReadSurfacePath`.
+`Analyze-ExecutionLeads.ps1 -JsonFeed writable_paths.json` auto-detects `read_surfaces_audit.json` and `device_read_surfaces.json` next to the feed, or takes them explicitly via `-ReadSurfacePath`.
+
+## HID device surfaces (`Probe-HidSurface.ps1`)
+
+Windows does **not** decide HID access by DACL: keyboard/mouse/pen/touch top-level collections are opened **exclusively by the OS**, so a read open is refused regardless of a permissive SDDL, while vendor/consumer collections are shared and normally readable. The prober therefore relies on **empirical open probes**, never on an SDDL:
+
+| Probe | Meaning |
+|---|---|
+| `FILE_READ_DATA` | can a standard user read input reports? |
+| `FILE_WRITE_DATA` | can a standard user send commands/feature reports? |
+| `READ_CONTROL` | can the SDDL be read (context only)? |
+| `MAXIMUM_ALLOWED` | effective access hint |
+
+Classification (from the report descriptor, via `HidP_GetCaps` / `HidP_GetValueCaps` on a **0-access handle** — no reports are read):
+
+| `TlcClass` | Usage | Consequence |
+|---|---|---|
+| `System` | `0x01/0x01,0x02,0x06,0x07`, `0x0D/*` | exclusive to the OS. A read open here is a **broken invariant** → `Hid_InputCapture_SystemTLC` (canary, Critical) |
+| `Shared` | consumer `0x0C/*`, vendor `0xFF00`–`0xFFFF`, sensors, gamepads | readable by the interactive user → `Hid_InputCapture_SharedTLC` when the key-state-mirror signature matches |
+
+`MIRROR_SIG = UsagePage >= 0xFF00 && InputReportByteLength >= 60 && OutputReportByteLength == 0 && NumberInputButtonCaps == 0 && NumberInputValueCaps >= 1 && NumberLinkCollectionNodes == 1` — a structural hint that a vendor collection mirrors key state. Severity is `High` from the signature alone (promote to Critical only after the VM-gated dynamic verifier proves one-bit-per-key capture). Keyboard-usage report descriptors (`0x07` among input value caps) are stronger static evidence.
+
+`Hid_CommandChannel_Write` fires only on devices that also expose a System-class collection (i.e. real input devices) and declare output/feature reports — the iCUE/RGB-class vendor channel. A headset or fan-controller control channel is documented vendor API, not an escalation (FP-R12).
+
+**The prober never calls `ReadFile`, `HidD_GetFeature`, `SetFeature` or `SetOutputReport`.** Report capture and the secure-desktop test belong to the VM-gated dynamic verifier.
 
 ## What it scans (all environment-derived — no host literals)
 
@@ -64,7 +91,7 @@ Read masks: files `FILE_READ_DATA (0x1)`; registry `KEY_QUERY_VALUE (0x1)`. `GEN
 |---|---|---|
 | `PROCESS_VM_READ` cross-IL | `Enrich-SystemPermissions` (`ProcessMemory_Read_CrossIL`, `ProcessReadDacls`) | needs the process DACL collection already implemented there |
 | Named sections (`\BaseNamedObjects\*`) | trace parser (`Section_Read_CrossIL`) | a section only matters when a privileged process actually maps it — the trace is the better source |
-| HID / device read surfaces (`MIRROR_SIG`, access matrix) | `Probe-HidSurface.ps1` (same skill family) | needs live device opens; separate read-only contract |
+| Report capture / secure-desktop proof | VM-gated dynamic verifier (Slice 4) | reading reports must never happen on a production host |
 
 ## False positives to keep in mind
 
