@@ -197,6 +197,7 @@ Two new categories: **`Credential_Capture`** (input/secret → credential → LP
 4. **Verification split** — `Verify-LeadStatically` gains a device branch (INF/service/filter stack, report descriptor via 0-access handle); a new VM-gated `Verify-DeviceReadDynamically` is the only stage allowed to read reports, and caps capture.
 5. **UI** — "Read Surfaces" tab, `ReadableFrom` filter, `MIRROR_SIG` badge.
 6. **Docs** — `ANALYSIS_FALSE_POSITIVES.md` gains FP-R1…R13; `PORTABILITY_TODO.md` notes RDP/Server Core (no physical HID).
+7. **Not a pipeline stage:** the static audits above (credential scan, HID catalog, subsystem audit) are exposed through the **Miscellaneous Scans** side feature in section 9, not through the trace feed. They never merge into the lead queue implicitly.
 
 ---
 
@@ -535,3 +536,87 @@ flowchart TD
      - Fixed `HKCR` merged-view resolution (`HKLM\SOFTWARE\Classes`) & protected COM containers (**FP-7**), immediate-parent / `FILE_ADD_FILE` vs `FILE_ADD_SUBDIRECTORY` / `KEY_SET_VALUE` vs `KEY_CREATE_SUB_KEY` masks (**FP-8**), user-session child principal attribution & benign reader isolation (**FP-9** / **FP-10**), own-profile/own-hive filtering & `Cert_Plant` `LowPriv`/`MediumILAdmin` perspective gating (**FP-11**), impersonation / High-IL auto-elevate gating for `HKCU` COM/Env/Registry coercion (**FP-12**), junction-convertibility & perspective separation (**FP-13**), and widened conditional-ACE (`XA`) pre-scan mask in `Invoke-DaclEvaluation` to cover all auxiliary bits.
      - **Unit Tests ([Test-Analyzer.ps1](Test-Analyzer.ps1)):** **31/31 primitives + Phase 3 + Phase 4 passing**.
      - **1GB `BootLogProcMonAll.CSV` Benchmark (6,054,550 events):** Parser reduced candidate canonical paths from `73,404 -> 20,723` (`20,576` writable, `868` conditional ACEs isolated, `152s`); analyzer reduced high-confidence leads from **9,517 raw (4,553 deduplicated) -> 91** (`98.0%` reduction from deduplicated / `99.0%` from raw: `73 LPE`, `13 Admin_To_System`, `3 RCE_Lateral`, `2 Proxy_Execution`), cleanly preserving both genuine `SYSTEM` ASUS `ROGLiveService` DLL probes (`Binary_Plant_HighPriv`), the `Everyone:FullControl` NVIDIA `ProgramData` tree, and genuine `LowPriv`-writable `HKLM` keys (`Tracing\*\FileDirectory`, `Wbem\Transports\Decoupled`).
+
+---
+
+## 9. Backlog - Miscellaneous Scans (active, opt-in side feature)
+
+> **Status: PLANNED, not implemented.** The product stays **capture -> parse -> analyze -> research**. This is a deliberate side door for host-state audits that no trace window can express. Nothing here runs automatically.
+
+### 9.1 Why this exists
+
+Some genuinely useful checks are **host-state**, not trace-observable: whether a credential file is readable by a standard user, which HID collections exist and what they expose, service/task/DCOM ACL anomalies, a device catalog used to classify a traced device path. Today `EnrichReadSurfaces.ps1`, `Probe-HidSurface.ps1` and `EnrichSystemPermissions.ps1` are run as ad-hoc enrichers with no home, no contract and no UI. Rather than delete them or let them pose as pipeline stages, they get one clearly-labelled side feature.
+
+The rule that keeps the architecture honest:
+
+- **Trace pipeline** = leads that exist because a process was seen doing something (`device_access.json`, `read_surfaces.json`, `writable_paths.json`).
+- **Misc Scans** = "what does this host look like?" context. Never merged into the lead queue implicitly.
+
+### 9.2 Shape
+
+```
+skills/Misc-Scans/
+  SKILL.md                     # what a scan is, what it may/may not do
+  scans.json                   # registry of available scans
+  scripts/Invoke-MiscScan.ps1  # dispatcher (-Scan <id>), writes misc_scans/<id>/<utc>.json
+  scripts/Register-MiscScan.ps1# optional: add a scan to the registry
+misc_scans/                    # outputs (gitignored)
+```
+
+`scans.json` entry:
+
+```jsonc
+{
+  "id": "credential-readability",
+  "title": "Readable credential files / registry secrets",
+  "script": "skills/Enrich-ReadSurfaces/scripts/EnrichReadSurfaces.ps1",
+  "requiredPrivilege": "user",       // user | admin | system
+  "mutating": false,                  // must be false to run from the UI
+  "timeoutSec": 300,
+  "outputShape": "ReadSurfaces",      // ReadSurfaces | DirectLeads | freeform
+  "description": "..."
+}
+```
+
+Initial registry (existing scripts, invoked as-is - no rewrite):
+
+| id | script | privilege | mutating |
+|---|---|---|---|
+| `credential-readability` | `EnrichReadSurfaces.ps1` | user | no |
+| `hid-catalog` | `Probe-HidSurface.ps1` | user | no |
+| `system-permission-audit` | `EnrichSystemPermissions.ps1` | user (wider coverage as admin) | no |
+| *(future)* `acl-diff`, `lolbin-catalog`, `driver-catalog` | - | - | no |
+
+### 9.3 UI
+
+A **Misc Scans** panel (not a pipeline tab):
+
+- one row per registry entry: title, `requiredPrivilege` badge, `mutating` badge, last-run time, **Run** button, result viewer/download;
+- routes: `GET /api/misc-scans` (catalog), `POST /api/misc-scans/:id/run`, `GET /api/misc-scans/:id/latest`;
+- the server runs the scan as its own user; if `requiredPrivilege` exceeds it, the panel reports "needs elevation" instead of failing silently;
+- no scan may run on page load, on upload, or on a schedule.
+
+### 9.4 Guardrails
+
+1. **Explicit click only.** No auto-run, no scheduled scanning, no upload-triggered scan.
+2. **`mutating: true` scans are refused** by the dispatcher and the UI unless a future explicit decision allows them (service restart, driver load, device write, file creation).
+3. **Bounded**: per-scan timeout, output size cap, and a `misc_scans/manifest.json` recording who/when/what.
+4. **Read-only by default**: the three initial scans never write to the host.
+5. **No implicit merge**: `Analyze-ExecutionLeads` does **not** read `misc_scans/`. A result may be cited in a report as `Source = MiscScan:<id>` after explicit triage; an opt-in `-IncludeScanResults` switch can be added later if the workflow demands it.
+
+### 9.5 Phasing (when picked up)
+
+| Step | Work | Est. |
+|---|---|---|
+| 1 | Registry + dispatcher + `SKILL.md` + `misc_scans/` gitignore | 1 d |
+| 2 | Migrate the three existing enrichers to registry entries (invoke as-is) | 0.5 d |
+| 3 | UI panel + 3 routes + "needs elevation" handling | 1-2 d |
+| 4 | Docs (README "Miscellaneous Scans" section, ROADMAP status) | 0.5 d |
+
+Exit criteria: from the UI, a single click runs `hid-catalog` and shows the collection table; `credential-readability` shows the readable-secret table; neither modifies the lead queue; a `mutating` entry is refused.
+
+### 9.6 Non-goals
+
+- Not a continuous or scheduled scanner.
+- Not counted in lead budgets or false-positive metrics.
+- No network scanning, no exploitation, no host modification without a separate explicit decision.

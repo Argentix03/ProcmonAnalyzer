@@ -7,7 +7,7 @@ description: Static, read-only audit of credential-bearing files and registry va
 
 The write-side pipeline answers *"can a low-priv user plant bytes here?"*. This skill answers the complementary question: *"can a low-priv user READ a secret here?"* - credential disclosure that escalates by **credential reuse** (RunAs, SMB, WinRM, RDP, service accounts) instead of code execution.
 
-**This is an OPTIONAL supplementary audit, not part of the default trace pipeline.** The framework flow is capture -> parse -> analyze: a credential file becomes a lead when a trace shows a process reading it (the parser emits `read_surfaces.json` and the analyzer classifies those entries). Run this enricher only when you also want the machine-wide view that no trace window can provide. The HID path below is a catalog only and never produces leads by itself.
+**This is an OPTIONAL supplementary audit, not part of the default trace pipeline.** It is planned to be surfaced through the **Miscellaneous Scans** side feature (ROADMAP §9) - a skill + UI button that runs host-state scans on explicit request and never merges results into the lead queue. The framework flow is capture -> parse -> analyze: a credential file becomes a lead when a trace shows a process reading it (the parser emits `read_surfaces.json` and the analyzer classifies those entries). Run this enricher only when you also want the machine-wide view that no trace window can provide. The HID path below is a catalog only and never produces leads by itself.
 
 100% static and read-only. No writes, no secret exfiltration: the audit records **existence + readability + secret class**, and redacts values.
 
