@@ -47,10 +47,9 @@ $rawContent = Get-Content $JsonFeed -Raw
 $parsedJson = if (-not [string]::IsNullOrWhiteSpace($rawContent)) { $rawContent | ConvertFrom-Json } else { $null }
 $rawData = @($parsedJson | Where-Object { $null -ne $_ })
 if ($rawData.Count -eq 0) {
-    Write-Host "[!] No paths in JSON feed. Writing empty output queues." -ForegroundColor Yellow
-    "[]" | Out-File $hardcodedJsonPath -Encoding UTF8
-    "[]" | Out-File $cognitiveJsonPath -Encoding UTF8
-    exit 0
+    # A read-only run is valid: read-surface audits (static enrichers, HID prober, parser
+    # read_surfaces.json) can produce disclosure leads with no write-side paths at all.
+    Write-Host "[!] JSON feed contains no paths. Continuing: read-surface audits may still produce leads." -ForegroundColor Yellow
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════

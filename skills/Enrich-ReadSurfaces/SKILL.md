@@ -88,6 +88,10 @@ Each surface is classified with the same SIDs the rest of the project uses:
 
 Read masks: files `FILE_READ_DATA (0x1)`; registry `KEY_QUERY_VALUE (0x1)`. `GENERIC_READ` / `GENERIC_ALL` are honoured, and a matching deny ACE removes the grant. `AclSource` records how the verdict was derived (`dacl-read`, `dacl-null`, `dacl-read-parse-error`).
 
+## Regression test
+
+`.\Test-ReadSurfaces.ps1` (repo root) runs the collectors against the live host and asserts the structural invariants: empirical probes only, mirror-lead coverage in both directions, the system-TLC canary consistency, credential-lead coverage, and the analyzer read-only merge. It has no device/vendor/path literals, so it passes on any host; it prints any input-capture candidates it finds with the VM verification command.
+
 ## Deliberately out of scope (owned elsewhere)
 
 | Surface | Owner | Why |
