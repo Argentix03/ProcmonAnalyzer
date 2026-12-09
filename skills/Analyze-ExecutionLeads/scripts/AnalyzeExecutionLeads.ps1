@@ -8,6 +8,11 @@
     [Parameter(Mandatory=$false)]
     [string]$SystemPermissionsPath,
 
+    # Optional static read-surface audit (Enrich-ReadSurfaces). Auto-detected next to the feed
+    # as read_surfaces_audit.json when omitted.
+    [Parameter(Mandatory=$false)]
+    [string]$ReadSurfacePath,
+
     [switch]$Silent
 )
 
@@ -148,6 +153,15 @@ function Get-EscalationCategory {
     if ($primitive -in @('URL_NTLM_Coerce','Theme_NTLM_Coerce','DesktopIni_Coerce','WebShell_Plant','LNK_Hijack','Cert_Plant')) {
         return 'RCE_Lateral'
     }
+    # Read-side (disclosure/capture) primitives. They escalate by credential reuse, not code exec.
+    if ($primitive -in @('CredentialFile_Readable','RegistrySecret_Readable','Hid_InputCapture_SharedTLC','Hid_InputCapture_SystemTLC','ProcessMemory_Read_CrossIL','Pipe_Client_Read')) {
+        return 'Credential_Capture'
+    }
+    if ($primitive -in @('Hid_DeviceStateLeak','ConDrv_ConsoleRead','Section_Read_CrossIL')) {
+        return 'Information_Disclosure'
+    }
+    if ($primitive -in @('Hid_CommandChannel_Write')) { return 'Persistence' }
+    if ($primitive -in @('ConDrv_InputInjection')) { return 'UAC_Bypass' }
     if ($primitive -in @('LOLBin_Proxy','AutoRun_Persistence')) {
         return 'Proxy_Execution'
     }
@@ -181,6 +195,8 @@ function Get-ResearchPromptIdForCategory {
         'Admin_To_System'  { return 'admin_kernel' }
         'RCE_Lateral'      { return 'rce_lateral' }
         'Proxy_Execution'  { return 'proxy' }
+        'Credential_Capture' { return 'device_read' }
+        'Information_Disclosure' { return 'device_read' }
         default            { return 'lpe' }   # fallback
     }
 }
@@ -1695,6 +1711,33 @@ if ($null -ne $sysAudit -and $null -ne $sysAudit.DirectLeads) {
             [void]$existingPaths.Add([string]$dl.Path)
             $hardcodedLeads.Add($dl)
         }
+    }
+}
+
+# Merge static read-surface DirectLeads (credential files, registry secrets) if present.
+# This is the read-side counterpart of the write-oriented feed: disclosure primitives that
+# the trace never sees (a readable secret is not "consumed by a privileged process").
+if ([string]::IsNullOrWhiteSpace($ReadSurfacePath)) {
+    $autoReadPath = Join-Path $feedDir 'read_surfaces_audit.json'
+    if (Test-Path $autoReadPath) { $ReadSurfacePath = $autoReadPath }
+}
+if (-not [string]::IsNullOrWhiteSpace($ReadSurfacePath) -and (Test-Path $ReadSurfacePath)) {
+    if (-not $Silent) { Write-Host "[*] Loading Read-Surface Audit: $ReadSurfacePath" -ForegroundColor Cyan }
+    try {
+        $readAudit = Get-Content $ReadSurfacePath -Raw | ConvertFrom-Json
+        $existingReadPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($hl in $hardcodedLeads) { [void]$existingReadPaths.Add([string]$hl.Path) }
+        $addedRead = 0
+        foreach ($dl in @($readAudit.DirectLeads)) {
+            if ($null -ne $dl -and -not $existingReadPaths.Contains([string]$dl.Path)) {
+                [void]$existingReadPaths.Add([string]$dl.Path)
+                $hardcodedLeads.Add($dl)
+                $addedRead++
+            }
+        }
+        if (-not $Silent) { Write-Host "    -> Merged $addedRead read-surface lead(s)" -ForegroundColor Gray }
+    } catch {
+        Write-Warning "Failed to parse ReadSurfacePath '$ReadSurfacePath': $($_.Exception.Message)"
     }
 }
 

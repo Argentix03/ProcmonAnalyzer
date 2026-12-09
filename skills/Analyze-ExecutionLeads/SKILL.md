@@ -9,7 +9,8 @@ This skill processes ProcMon/ETW path dumps using a hybrid Script + Agent model.
 ## Workflow (Agent-Driven)
 
 1. **Run Subsystem Permission Enrichment (if not already generated):** Execute `skills/Enrich-SystemPermissions/scripts/EnrichSystemPermissions.ps1 -OutputPath system_permissions_audit.json` (100% read-only; automatically uses `\\.\ProcmonSecDrv` if running inside a test-signed VM).
-2. **Invoke the heuristic triage script:** Execute `scripts/AnalyzeExecutionLeads.ps1 -JsonFeed writable_paths.json -SubsystemAuditJson system_permissions_audit.json` to evaluate structurally obvious primitives across all 31 rules.
+   - **Also run the read-side enrichment:** `skills/Enrich-ReadSurfaces/scripts/EnrichReadSurfaces.ps1 -OutputPath read_surfaces_audit.json` (100% read-only) to find credential-bearing files/registry values a non-admin can read. The two audits are complementary: the first owns subsystem/process surfaces, the second owns secrets on disk.
+2. **Invoke the heuristic triage script:** Execute `scripts/AnalyzeExecutionLeads.ps1 -JsonFeed writable_paths.json -SystemPermissionsPath system_permissions_audit.json -ReadSurfacePath read_surfaces_audit.json` to evaluate structurally obvious primitives across all rules. `-ReadSurfacePath` is optional (auto-detected next to the feed as `read_surfaces_audit.json`).
 3. **Run Static Binary & IDA MCP Verification (`Verify-LeadStatically`):** Execute `skills/Verify-LeadStatically/scripts/VerifyLeadStatically.ps1 -LeadsJson high_confidence_leads.json -OutputPath static_verification_results.json` to resolve backing `.exe`/`.dll`/`.sys` binaries, extract PE imports/manifests/string RVAs, and generate `ida_mcp_verification_queue.json` + `Static_Verification_Report.md`. If `ida-pro-mcp` or `HexRaysSA/ida-mcp` is connected, run the generated IDA MCP steps on top leads to verify flags, impersonation, and sinks statically.
 4. **Review high-confidence baseline:** `high_confidence_leads.json` — each finding includes `ExploitPrimitive`, `OperationDirection`, `SqosLevel`, `EffectivePrincipal`, `OpenReparsePoint`, `AllOpenReparsePoint`, `OpenLink`, `AllOpenLink`, `HighestIntegrity`, `AnyPrivRead`, `AnyPrivWrite`, `Severity`, `Type`, `DetailedReason`.
 5. **Cognitive agent evaluation:** ambiguous items go to `cognitive_review_queue.json`. **YOUR JOB AS THE AGENT:**
@@ -63,6 +64,8 @@ Every high-confidence lead now carries an `EscalationCategory` field that names 
 | `Sandbox_Escape` | AppContainer-writable (`S-1-15-2-1`, `S-1-15-2-2`, `S-1-15-3-*` / Low IL) + Medium/High/System consumer; or `AppContainer_Sandbox_Escape` | `SandboxEscape_Research_Prompt.md` |
 | `RCE_Lateral` | NTLM-coercion / web-shell / cert-plant family (primitive override) | `RCE_LateralMovement_Research_Prompt.md` |
 | `Proxy_Execution` | LOLBin / autorun family (primitive override) | `ProxyExecution_LOLBin_Research_Prompt.md` |
+| `Credential_Capture` | Read-side capture/disclosure primitives — readable secrets, HID key-state mirror, `PROCESS_VM_READ` cross-IL. Escalates by **credential reuse**, not code execution | `DeviceRead_Research_Prompt.md` |
+| `Information_Disclosure` | Readable data with no direct escalation path (device state, console buffer, shared section) | `DeviceRead_Research_Prompt.md` |
 | `Same_Level` | Writability and consumer at the same effective IL — not an escalation; routed to cognitive queue with hint |  |
 | `Unknown` | Cannot determine (insufficient feed metadata) |  |
 
@@ -126,6 +129,21 @@ The script drops or demotes leads on the following patterns BEFORE writing the h
 | `LNK_Hijack` | writable `.lnk` | `RCE_LateralMovement_Research_Prompt.md` |
 | `Cert_Plant` | `.cer`/`.pfx`/etc. or AuthRoot store | `RCE_LateralMovement_Research_Prompt.md` |
 | `LOLBin_Proxy` | extension parsed by signed binary | `ProxyExecution_LOLBin_Research_Prompt.md` |
+
+### DISCLOSURE (read-side — the attacker reads a secret, no privileged consumer needed)
+
+| Primitive | Trigger | Reference Prompt |
+|---|---|---|
+| `CredentialFile_Readable` | non-admin-readable `unattend.xml`/`sysprep.inf`/GPO `cpassword`/web config/RDP file/hive copy/SSH key/kdbx | `DeviceRead_Research_Prompt.md` |
+| `RegistrySecret_Readable` | non-admin-readable `DefaultPassword`, SNMP community, VNC password | `DeviceRead_Research_Prompt.md` |
+| `ProcessMemory_Read_CrossIL` | `PROCESS_VM_READ` granted to LowPriv/AppContainer on a High/SYSTEM process | `DeviceRead_Research_Prompt.md` |
+| `Hid_InputCapture_SharedTLC` | readable shared vendor/consumer HID collection matching `MIRROR_SIG` (key-state bitmap) | `DeviceRead_Research_Prompt.md` |
+| `Hid_InputCapture_SystemTLC` | system keyboard/mouse TLC opens for `FILE_READ_DATA` (invariant break; canary) | `DeviceRead_Research_Prompt.md` |
+| `Hid_DeviceStateLeak` | readable shared HID collection that is not a keyboard mirror | `DeviceRead_Research_Prompt.md` |
+| `Hid_CommandChannel_Write` | writable bidirectional shared HID collection (vendor command channel) | `DeviceRead_Research_Prompt.md` |
+| `ConDrv_InputInjection` / `ConDrv_ConsoleRead` | `\Device\ConDrv*` writable/readable cross-session | `DeviceRead_Research_Prompt.md` |
+| `Section_Read_CrossIL` | named section map-read/RW granted cross-IL | `DeviceRead_Research_Prompt.md` |
+| `DeviceDirectOpen_Bypass` | `\GLOBALROOT\Device\...` opens where the interface path/SDDL suggests denial | `DeviceRead_Research_Prompt.md` |
 
 ---
 

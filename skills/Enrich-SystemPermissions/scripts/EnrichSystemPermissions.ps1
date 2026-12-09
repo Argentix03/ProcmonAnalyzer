@@ -657,6 +657,7 @@ $dcomAudit       = New-Object System.Collections.Generic.List[PSCustomObject]
 $wmiAudit        = New-Object System.Collections.Generic.List[PSCustomObject]
 $uipiAudit       = New-Object System.Collections.Generic.List[PSCustomObject]
 $processAudit    = New-Object System.Collections.Generic.List[PSCustomObject]
+$processReadAudit = New-Object System.Collections.Generic.List[PSCustomObject]
 $deviceAudit     = New-Object System.Collections.Generic.List[PSCustomObject]
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1554,6 +1555,43 @@ foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
                         AclSource          = "process-dacl"
                     })
                 }
+
+                # READ-SIDE: PROCESS_VM_READ (0x10) cross-IL => direct memory disclosure of a
+                # privileged process (tokens, DPAPI keys, session material). Only emitted when the
+                # process is NOT already a full write/thread handle lead, to avoid duplicate noise.
+                if (-not ($pEval.LowPriv -or $pEval.AppContainer)) {
+                    $pReadMask = 0x10 -bor 0x10000000 -bor 0x80000000   # PROCESS_VM_READ | GENERIC_ALL | GENERIC_READ
+                    $pRead = Evaluate-RawSecurityDescriptor -Sddl $procSddl -TargetMask $pReadMask
+                    if ($pRead.LowPriv -or $pRead.AppContainer) {
+                        $processReadAudit.Add([PSCustomObject]@{
+                            Pid          = $p.Id
+                            ProcessName  = "$($p.ProcessName).exe"
+                            Integrity    = $il
+                            ReadableFrom = $pRead.WritableFrom
+                            Sddl         = $procSddl
+                        })
+                        $directLeads.Add([PSCustomObject]@{
+                            Severity           = "High"
+                            Type               = "Privileged Process Memory Readable by Non-Admin (PROCESS_VM_READ)"
+                            ExploitPrimitive   = "ProcessMemory_Read_CrossIL"
+                            EscalationCategory = if ($pRead.WritableFrom -eq "AppContainer") { "Sandbox_Escape" } else { "Credential_Capture" }
+                            ResearchPromptId   = if ($pRead.WritableFrom -eq "AppContainer") { "sandbox_escape" } else { "device_read" }
+                            Path               = "ProcessRead://$($p.ProcessName).exe (PID $($p.Id))"
+                            Processes          = "$($p.ProcessName).exe"
+                            Operations         = "Process_DACL_Read_Audit"
+                            DetailedReason     = "Running $il-integrity process '$($p.ProcessName).exe' (PID $($p.Id)) grants PROCESS_VM_READ to '$($pRead.WritableFrom)' (SDDL: $procSddl). A standard user can open the process and read its memory: credentials, tokens and session keys live there, and this is a disclosure primitive even without PROCESS_VM_WRITE/CREATE_THREAD."
+                            EffectivePrincipal = $il
+                            Integrity          = $il
+                            HighestIntegrity   = $il
+                            ReadableFrom       = $pRead.WritableFrom
+                            ReadableByLowPriv  = $pRead.LowPriv
+                            ReadableByAppContainer = $pRead.AppContainer
+                            ReadableByMediumILAdmin = $true
+                            ReadableByHighILAdmin = $true
+                            AclSource          = "process-dacl-read"
+                        })
+                    }
+                }
             }
         } catch {}
     }
@@ -1696,6 +1734,7 @@ $auditOutput = [PSCustomObject]@{
     WmiNamespaces    = @($wmiAudit)
     UipiWindows      = @($uipiAudit)
     ProcessDacls     = @($processAudit)
+    ProcessReadDacls = @($processReadAudit)
     DriverDevices    = @($deviceAudit)
     DirectLeads      = @($directLeads)
 }
