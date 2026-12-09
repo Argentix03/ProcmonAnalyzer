@@ -1848,7 +1848,7 @@ function Get-DeviceAccessLead {
         if ($mirror) {
             $sev = if ($nonPriv) { 'High' } else { 'Low' }
             $why = if ($nonPriv) {
-                "Trace shows a non-privileged process reading a HID collection that mirrors physical key state (UsagePage=$($cat.UsagePage) Usage=$($cat.Usage), $(if ([string]::IsNullOrWhiteSpace([string]$cat.Product)) { 'vendor collection' } else { $cat.Product })). A user-level reader of a key-state mirror is a keylogger capability; confirm on a snapshotted VM whether the capture reaches the secure desktop. Reader(s): $procs."
+                "Trace shows a non-privileged process reading a HID collection that matches the key-state mirror heuristic (UsagePage=$($cat.UsagePage) Usage=$($cat.Usage), $(if ([string]::IsNullOrWhiteSpace([string]$cat.Product)) { 'vendor collection' } else { $cat.Product })). The trace proves read access, not the report contents: confirm (1) DATA CLASS - capture one report while typing a known string in a snapshotted VM; (2) SCOPE - whether the same collection receives reports while another session or the secure desktop is foreground; (3) BOUNDARY - whether the reader is lower-integrity than the input's intended consumer. Reader(s): $procs."
             } else {
                 "Trace shows only privileged/SYSTEM readers of a key-state mirror collection. Expected for the vendor stack; listed for completeness. Reader(s): $procs."
             }
@@ -1989,19 +1989,48 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
             $cat = $null
             if (-not [string]::IsNullOrWhiteSpace($devKey) -and $dhaIndex.ContainsKey($devKey.ToUpperInvariant())) { $cat = $dhaIndex[$devKey.ToUpperInvariant()] }
             $mirror = ($null -ne $cat -and $cat.MirrorSignature -eq $true)
+            $usagePage = if ($cat) { [string]$cat.UsagePage } else { '' }
+            $usage = if ($cat) { [string]$cat.Usage } else { '' }
+            $upInt = 0
+            if ($usagePage -match '0x([0-9a-fA-F]+)') { $upInt = [Convert]::ToInt32($matches[1], 16) } elseif ($usagePage -match '^\d+$') { $upInt = [int]$usagePage }
+            $usageInt = 0
+            if ($usage -match '0x([0-9a-fA-F]+)') { $usageInt = [Convert]::ToInt32($matches[1], 16) } elseif ($usage -match '^\d+$') { $usageInt = [int]$usage }
+            $inputClass = if ($upInt -eq 1 -and $usageInt -eq 6) { 'Keyboard' }
+                          elseif ($upInt -eq 1 -and $usageInt -eq 2) { 'Mouse' }
+                          elseif ($upInt -eq 0x0C -and $usageInt -eq 1) { 'Consumer-control' }
+                          elseif ($upInt -ge 0xFF00) { if ($mirror) { 'Vendor-defined (key-state mirror heuristic)' } else { 'Vendor-defined' } }
+                          elseif ($upInt -eq 0) { 'Unknown' }
+                          else { "UsagePage 0x$($upInt.ToString('X2'))" }
+            $holderSess = if ($null -ne $h.SessionId) { [int]$h.SessionId } else { -1 }
+            $consoleSess = if ($null -ne $dha.ConsoleSessionId) { [int]$dha.ConsoleSessionId } else { -1 }
+            $crossSession = ($holderSess -ge 0 -and $consoleSess -ge 0 -and $holderSess -ne $consoleSess)
+            $sessionScope = if ($holderSess -lt 0 -or $consoleSess -lt 0) { 'Session scope unknown' }
+                            elseif ($crossSession) { "Cross-session: holder in session $holderSess, console session $consoleSess" }
+                            else { "Same session as console (session $holderSess)" }
             $ownerPriv = ([string]$h.Integrity -in @('High', 'System', 'Protected Process'))
-            $sev = if ($mirror -and -not $ownerPriv) { 'High' } elseif ($mirror) { 'Low' } else { 'Low' }
+            $readableFrom = if ($cat) {
+                if ($cat.CanRead -eq $true) { 'Device DACL allows read (open probe succeeded)' }
+                elseif ($cat.ReadOpenError) { "Read open failed at probe (error $($cat.ReadOpenError))" }
+                else { 'Unknown' }
+            } else { 'Unknown' }
+            # Exposure first: a cross-session reader of an input mirror is the strong case; a
+            # same-session non-privileged holder is the common vendor case; privileged holders of
+            # a mirror are low signal on their own.
+            $sev = if ($mirror -and $crossSession) { 'High' }
+                   elseif ($mirror -and -not $ownerPriv) { 'Medium' }
+                   else { 'Low' }
             $prim = if ($mirror) { 'Hid_Device_Handle_Read' } else { 'Device_Handle_Read' }
             $why = if ($mirror) {
-                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity)) holds a READ handle to key-state mirror collection $devKey (granted access $($h.GrantedAccess)) at audit time. A user-level holder of a mirror is the keylogger capability observed live; confirm whether the process is the device vendor's software before treating it as malicious."
+                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity), session $holderSess) holds a READ handle to HID collection $devKey at audit time (usage page $usagePage, usage $usage, class: $inputClass; $readableFrom; $sessionScope). " +
+                "This is a disclosure surface, not a malware verdict. Confirm what the device actually carries and which boundary that crosses: (1) DATA CLASS - map usage page/usage and, in a snapshotted VM, capture one report while typing a known string to prove the collection carries human input or state; (2) SCOPE - determine whether report delivery is confined to the holder session/desktop or whether a process in another session (or on the secure desktop) receives the same reports; compare holder session $holderSess with console session $consoleSess; (3) BOUNDARY - compare the holder integrity with the integrity of the input's intended consumer; if a lower-integrity or different-session principal can read input produced for a higher-integrity or console session, treat it as an information-disclosure primitive and quantify which secrets cross that boundary. Whether the current holder is the device vendor is a mitigation question, not the severity verdict."
             } else {
-                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity)) holds a read handle to device $($h.ObjectName) (granted access $($h.GrantedAccess)); not a catalogued mirror."
+                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity), session $holderSess) holds a read handle to device $($h.ObjectName) (usage page $usagePage, usage $usage, class: $inputClass; $sessionScope). Not a catalogued key-state mirror - map the usage page/usage to the data class, then test whether reports reach a different session or a higher-integrity consumer before rating."
             }
             $disp = if ([string]::IsNullOrWhiteSpace($devKey)) { [string]$h.ObjectName } else { "DeviceKey://$devKey" }
             if ($dhaSeen.Contains($disp)) { continue }
             [void]$dhaSeen.Add($disp)
             $hardcodedLeads.Add([PSCustomObject]@{
-                Severity = $sev; Type = if ($mirror) { 'Key-State Mirror Device Handle Held by Process' } else { 'Device Handle Held by Process' }
+                Severity = $sev; Type = if ($mirror) { 'Read Handle to HID Collection (Disclosure Surface)' } else { 'Read Handle to Device Object' }
                 ExploitPrimitive = $prim
                 EscalationCategory = if ($mirror) { 'Credential_Capture' } else { 'Information_Disclosure' }
                 ResearchPromptId = 'device_read'
@@ -2016,10 +2045,17 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
                 Operation = 'DeviceHandleAudit'; Result = 'SUCCESS'; Detail = "GrantedAccess=$($h.GrantedAccess) Object=$($h.ObjectName)"
                 Integrity = [string]$h.Integrity; HighestIntegrity = [string]$h.Integrity
                 Impersonating = ''
-                ReadableFrom = if ($mirror) { 'LowPriv' } else { 'Unknown' }
-                ReadableByLowPriv = $mirror; ReadableByMediumILAdmin = $mirror; ReadableByHighILAdmin = $true; ReadableByAppContainer = $null
+                ReadableFrom = $readableFrom
+                ReadableByLowPriv = if ($readableFrom -match 'allows read') { $true } else { $null }; ReadableByMediumILAdmin = $null; ReadableByHighILAdmin = $null; ReadableByAppContainer = $null
                 AclSource = 'handle-audit'
                 DeviceKey = $devKey
+                DeviceUsagePage = $usagePage
+                DeviceUsage = $usage
+                InputClass = $inputClass
+                MirrorSignature = $mirror
+                SessionScope = $sessionScope
+                HolderSessionId = $holderSess
+                ConsoleSessionId = $consoleSess
                 Provenance = if ($dha.Elevated) { 'handle-audit-elevated' } else { 'handle-audit-standard-user' }
             })
             $dhaAdded++

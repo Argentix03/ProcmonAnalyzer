@@ -26,6 +26,12 @@ Boundaries that turn a read into a finding:
 | User to machine credential | A machine-readable file/registry value containing a reusable credential | Critical |
 | AppContainer to user | A sandboxed app reaching a device/broker it should not | Sandbox Escape |
 
+### Investigation questions for a device-read lead (generic, any device)
+
+1. **Data class** - what does the collection actually carry? Map its usage page/usage (keyboard `0x01/0x06`, mouse `0x01/0x02`, consumer `0x0C/0x01`, vendor `>=0xFF00`) and, in a snapshotted VM, capture one report while typing a known string. A 64-byte vendor report that toggles per keystroke is a key-state surface; a report that stays constant under typing is not.
+2. **Scope** - is report delivery confined to the holder's session and desktop? Compare the holder's session with the active console session, and test whether a process in another session (or while the secure desktop is foreground) receives the same reports. Cross-session or secure-desktop delivery turns a local read into a disclosure across a trust boundary.
+3. **Boundary** - compare the reader's integrity with the integrity of the input's intended consumer. If a Medium process can read input produced for a High/SYSTEM or console-session consumer, that is the primitive; the identity of the current holder (vendor software or not) is a mitigation question, not the severity verdict.
+
 A read of your **own** data in your **own** session is not a finding. Say so and stop.
 
 ---

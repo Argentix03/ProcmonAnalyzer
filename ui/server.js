@@ -733,7 +733,7 @@ const RESEARCH_PROMPTS = [
         primitives: [
             'CredentialFile_Readable', 'RegistrySecret_Readable',
             'Hid_InputCapture_SharedTLC', 'Hid_InputCapture_SystemTLC',
-            'Hid_DeviceStateLeak', 'Hid_CommandChannel_Write',
+            'Hid_DeviceStateLeak', 'Hid_CommandChannel_Write', 'Hid_Device_Handle_Read', 'Device_Handle_Read', 'Device_Read_Observed',
             'ConDrv_InputInjection', 'ConDrv_ConsoleRead',
             'ProcessMemory_Read_CrossIL', 'Section_Read_CrossIL',
             'DeviceDirectOpen_Bypass', 'Pipe_Client_Read'

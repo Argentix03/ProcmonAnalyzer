@@ -77,8 +77,10 @@ public static class Dha {
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int c, IntPtr b, uint l, out uint r);
     [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr s, uint n);
     [DllImport("advapi32.dll")] static extern byte GetSidSubAuthorityCount(IntPtr s);
+    [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+    public static int ActiveConsoleSession() { return (int)WTSGetActiveConsoleSessionId(); }
 
-    public class Entry { public int Pid; public long Handle; public uint Access; public string Name = ""; public string Integrity = "Unknown"; }
+    public class Entry { public int Pid; public long Handle; public uint Access; public string Name = ""; public string Integrity = "Unknown"; public int SessionId = -1; }
 
     const int SysExtHandleInfo = 64;
     const uint PROCESS_DUP_HANDLE = 0x0040;
@@ -205,6 +207,7 @@ public static class Dha {
             var results = new List<Entry>();
             var procCache = new Dictionary<int, IntPtr>();
             var intCache = new Dictionary<int, string>();
+            var sessCache = new Dictionary<int, int>();
             IntPtr self = GetCurrentProcess();
             for (long i = 0; i < count; i++) {
                 int o = (int)(16 + i * 40);
@@ -239,7 +242,12 @@ public static class Dha {
                         if (q != IntPtr.Zero) CloseHandle(q);
                         intCache[pid] = integ;
                     }
-                    results.Add(new Entry { Pid = pid, Handle = hv, Access = access, Name = name, Integrity = integ });
+                    int sess;
+                    if (!sessCache.TryGetValue(pid, out sess)) {
+                        try { sess = System.Diagnostics.Process.GetProcessById(pid).SessionId; } catch { sess = -1; }
+                        sessCache[pid] = sess;
+                    }
+                    results.Add(new Entry { Pid = pid, Handle = hv, Access = access, Name = name, Integrity = integ, SessionId = sess });
                 } finally { CloseHandle(dup); }
             }
             foreach (var kv in procCache) if (kv.Value != IntPtr.Zero) CloseHandle(kv.Value);
@@ -282,6 +290,7 @@ if (-not $Silent) {
 }
 $totalHandles = 0; $scanned = 0; $skipped = ''; $truncated = $false; $timedOut = 0
 $deadlineTicks = if ($TimeoutSeconds -gt 0) { [DateTime]::UtcNow.AddSeconds($TimeoutSeconds).Ticks } else { 0 }
+$script:consoleSession = [Dha]::ActiveConsoleSession()
 $entries = [Dha]::Enumerate([int[]]$targets, [bool]$IncludeNonHid, [string[]]@($deviceMap.Keys), $MaxHandlesPerProcess, $QueryTimeoutMs, $deadlineTicks, [ref]$totalHandles, [ref]$scanned, [ref]$skipped, [ref]$truncated, [ref]$timedOut)
 
 $procNames = @{}
@@ -304,6 +313,8 @@ foreach ($e in $entries) {
         ProcessId     = $e.Pid
         ProcessName   = (Get-ProcName $e.Pid)
         Integrity     = $e.Integrity
+        SessionId     = $e.SessionId
+        SameSessionAsConsole = ($script:consoleSession -ge 0 -and $e.SessionId -eq $script:consoleSession)
         Handle        = ('0x{0:X}' -f $e.Handle)
         GrantedAccess = ('0x{0:X8}' -f $e.Access)
         ReadAccess    = $read
@@ -323,6 +334,7 @@ $out = [PSCustomObject]@{
     TargetProcesses   = @($targets)
     CatalogUsed       = $catalogUsed
     PdoDeviceMapCount = $deviceMap.Count
+    ConsoleSessionId  = $script:consoleSession
     TotalHandles      = $totalHandles
     FileHandlesScanned = $scanned
     SkippedProcesses  = $skipped
