@@ -88,6 +88,7 @@ A HID collection handle resolves to an **opaque PDO** (`\Device\00000086`), not 
 ```
 
 - Standard user: only same-user processes are reachable (`PROCESS_DUP_HANDLE` denied elsewhere) - the JSON records `Elevated` and `Coverage` so a partial result is never read as "nothing found".
+- **Attribution boundary:** this audit is **point-in-time** host state - it answers "who has it open right now". Naming the process that opens/reads a collection *during a live trace* still requires the Module 5 driver, which is not installed on the development host (test-signing off, no kernel debugger); the load/test-signing decision is the operator's. The analyzer keeps the distinction in `Provenance` (`handle-audit-*`); never present a handle-audit hit as a trace-observed I/O.
 - `Analyze-ExecutionLeads` consumes it via `-DeviceHandleAuditPath` (auto-detected as `device_handles.json` next to the feed) and emits `Hid_Device_Handle_Read` (High when a non-privileged process holds a read handle to a mirror) or `Device_Handle_Read` (Low).
 - The upload/analyze flow in the UI runs it automatically before analysis, and `POST /api/device-handles/audit` runs it on demand.
 

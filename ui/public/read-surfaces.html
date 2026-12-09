@@ -30,7 +30,7 @@
 <body>
 <header>
   <h1>Read Surfaces</h1>
-  <div class="sub">Read-side disclosure audit (credential files / registry secrets / HID collections). Served from <code>/api/read-surfaces</code>; values are redacted by the producers.</div>
+  <div class="sub">Read-side disclosure audit (credential files / registry secrets / HID collections). Served from <code>/api/read-surfaces</code>; values are redacted by the producers. <span title="Device-handle audits are POINT-IN-TIME host state, not a trace. Naming the process that reads the device during a live trace still requires the Module 5 driver, which is not installed here (test-signing/VM decision is the operator&apos;s)." style="cursor:help; border-bottom:1px dotted #8b95a7;">point-in-time vs trace-time</span></div>
 </header>
 <main id="root"><p class="empty">Loading...</p></main>
 <script>
@@ -85,7 +85,7 @@ fetch('/api/read-surfaces')
     const names = Object.keys(feeds);
     document.getElementById('root').innerHTML = names.length
       ? names.map(n => renderFeed(n, feeds[n])).join('')
-      : '<p class="empty">No read-surface audits found in the project root. Run EnrichReadSurfaces.ps1 / Probe-HidSurface.ps1 (or the parser) first.</p>';
+      : '<p class="empty">No read-surface audits found in the project root. Run EnrichReadSurfaces.ps1 / Probe-HidSurface.ps1 / Get-DeviceHandleOwners.ps1 (or the parser) first.</p>';
   })
   .catch(e => {
     document.getElementById('root').innerHTML = '<p class="empty">Failed to load: ' + esc(e.message) + '</p>';

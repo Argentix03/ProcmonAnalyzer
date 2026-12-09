@@ -144,6 +144,8 @@ The script drops or demotes leads on the following patterns BEFORE writing the h
 | `Hid_DeviceStateLeak` | readable shared HID collection that is not a keyboard mirror | `DeviceRead_Research_Prompt.md` |
 | `Hid_Device_Handle_Read` | a process holds a read handle to a catalogued key-state mirror at audit time (High when the holder is non-privileged) | `DeviceRead_Research_Prompt.md` |
 | `Device_Handle_Read` | a process holds a read handle to a non-mirror device object | `DeviceRead_Research_Prompt.md` |
+
+The two handle-audit primitives come from `device_handles.json`, which is **point-in-time** host state, not trace evidence. Trace-time device attribution (who opened/read the collection during the capture) requires the Module 5 driver - not installed on the development host (test-signing off, no kernel debugger; the load decision is the operator's). Keep `Provenance=handle-audit-*` on these leads so consumers can tell them apart from trace-derived findings.
 | `Hid_CommandChannel_Write` | writable bidirectional shared HID collection (vendor command channel) | `DeviceRead_Research_Prompt.md` |
 | `ConDrv_InputInjection` / `ConDrv_ConsoleRead` | `\Device\ConDrv*` writable/readable cross-session | `DeviceRead_Research_Prompt.md` |
 | `Section_Read_CrossIL` | named section map-read/RW granted cross-IL | `DeviceRead_Research_Prompt.md` |

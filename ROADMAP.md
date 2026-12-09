@@ -342,6 +342,8 @@ Measured snapshot of the K55 at capture start: keyboard TLC `0x0001/0x0006` Open
 
 Consequence: WPP is a **device-state/catalog enrichment** (open state, read counters, driver stack), not an access-attribution source. Process attribution is implemented as the point-in-time handle audit (`Get-DeviceHandleOwners.ps1`, Misc Scans `device-handles`; analyzer `-DeviceHandleAuditPath`, UI pre-analysis run) and remains available at trace level through Module 5.
 
+**Attribution boundary (state this wherever device leads are shown).** Point-in-time attribution is solved **without a driver**: the handle audit names the process holding each device handle, and the analyzer raises `Hid_Device_Handle_Read` / `Device_Handle_Read` from it. Trace-time attribution ("which process issued CreateFile/ReadFile at time T") is **not** solved by any no-driver source measured here (Procmon, Kernel-File, Kernel-Audit-API-Calls, HID WPP); it requires the Module 5 driver (handle-open callback or HID device-stack filter). That driver has **not** been loaded on the development host: test-signing is off and no kernel debugger is attached, so the VM/test-signing decision remains the operator's. A handle-audit result must be labelled point-in-time and never merged into trace evidence as if it were an observed I/O.
+
 ## 6. Next-Gen MCP Ecosystem (Reversing, Debugging, and Usermode UI)
 
 Upgrading the agent's MCP toolbelt transforms `ProcmonAnalyzer` from a **trace triage tool** into an **autonomous vulnerability research & static+dynamic verification pipeline**.
