@@ -135,6 +135,9 @@ function Get-EscalationCategory {
     if ($primitive -eq 'AppContainer_Sandbox_Escape' -or $writableFrom -eq 'AppContainer') {
         return 'Sandbox_Escape'
     }
+    if ($primitive -eq 'BackupSemantics_DACL_Bypass') {
+        return 'Admin_To_System'
+    }
     if ($primitive -in @('COM_Hijack_HKCU','Env_Hijack_HKCU','UIPI_HighIL_MessageSink')) { return 'UAC_Bypass' }
     if ($primitive -in @('Service_BinaryPath','IFEO_Debugger','AeDebug','ScheduledTask_Plant','Kernel_Device_IOCTL_Surface')) {
         if ($writableFrom -eq 'LowPriv')       { return 'LPE' }
@@ -150,9 +153,9 @@ function Get-EscalationCategory {
     }
     if ($primitive -in @('AppExecAlias_Plant','PowerShell_Profile','Electron_AsarTamper','SxS_DotLocal','Dependency_Hijack','Binary_Plant_HighPriv','Pipe_Hijack','Pipe_Instance_Squat','Pipe_Client_IPC_Sink','Config_Poison','Parent_Directory_Reparse_Bypass','File_DeleteChild_Recreate','Arbitrary_Delete_ConfigMsi_LPE','Arbitrary_DACL_Overwrite','Arbitrary_Move_FileRename','ACL_WriteDac_WriteOwner','Signature_TOCTOU_Bypass','CheckThenUse_Reparse_TOCTOU','BackupSemantics_DACL_Bypass','Registry_BufferOverflow_TOCTOU','Registry_Data_Path_Reference','COM_HKLM_Hijack','RPC_Unauthenticated_PathSink','DCOM_Privileged_Activation','WMI_LocalSystemHost_Sink','Service_OnDemand_Trigger_Chain','ScheduledTask_OnDemand_Run','Leaked_Privileged_Handle','SharedSection_MemoryTamper')) {
         switch ($writableFrom) {
-            'LowPriv'       { return 'LPE' }
+            'LowPriv'       { if ($consumerHighIL -or $consumerUnknown) { return 'LPE' }             else { return 'Same_Level' } }
             'AppContainer'  { return 'Sandbox_Escape' }
-            'MediumILAdmin' { return 'UAC_Bypass' }
+            'MediumILAdmin' { if ($consumerHighIL -or $consumerUnknown) { return 'UAC_Bypass' }      else { return 'Same_Level' } }
             'HighILAdmin'   { if ($consumerSystemTI -or $consumerUnknown) { return 'Admin_To_System' } else { return 'Same_Level' } }
             default         { return 'LPE' }
         }
@@ -258,7 +261,7 @@ $benignReaders = @(
     "MsMpEng.exe","MpDefenderCoreService.exe","MsSense.exe","SenseCnCProxy.exe",
     "SearchProtocolHost.exe","SearchIndexer.exe","SearchFilterHost.exe",
     "MpUxAgent.exe","HealthService.exe","SgrmBroker.exe","WdFilter",
-    "AppHostRegistrationVerifier.exe","CompatTelRunner.exe"
+    "AppHostRegistrationVerifier.exe","CompatTelRunner.exe","csrss.exe"
 )
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -453,6 +456,42 @@ foreach ($entry in $rawData) {
     $isFsPath        = ($path -match "^[a-zA-Z]:\\") -or ($path -match "^\\\\")
     $effectivePrincipal = Get-EffectivePrincipal -Integrity $effectiveIntegrity -Impersonating $impersonating
 
+    # FP-7..FP-13 Precision Gates (Principal vs. Integrity Level, Execute vs. Scan, Own-Profile/Hive, Junction Convertibility)
+    $hasConvDirField = ($null -ne (Get-FieldValue $entry "CanConvertDirToJunction" $null))
+    $canConvertDirToJunction = if ($hasConvDirField) {
+        [bool](Get-FieldValue $entry "CanConvertDirToJunction" $false)
+    } else {
+        ($writableLow -or $hasWritableAncestor)
+    }
+    $hasPrivExecField = ($null -ne (Get-FieldValue $entry "AnyPrivExecuteOrLoad" $null))
+    $anyPrivExecOrLoad = if ($hasPrivExecField) {
+        [bool](Get-FieldValue $entry "AnyPrivExecuteOrLoad" $false)
+    } else {
+        ($operation -in @("Load Image", "Process Create", "Process Start") -or ($result -match "(?i)(NAME|PATH) NOT FOUND"))
+    }
+    $hasSysExecField = ($null -ne (Get-FieldValue $entry "AnySystemExecuteOrLoad" $null))
+    $anySystemExecOrLoad = if ($hasSysExecField) {
+        [bool](Get-FieldValue $entry "AnySystemExecuteOrLoad" $false)
+    } else {
+        (($effectiveIntegrity -in @("System", "Protected Process")) -and $anyPrivExecOrLoad)
+    }
+    $hasSysRwField = ($null -ne (Get-FieldValue $entry "AnySystemRead" $null))
+    $anySystemRead = if ($hasSysRwField) {
+        [bool](Get-FieldValue $entry "AnySystemRead" $false)
+    } else {
+        (($effectiveIntegrity -in @("System", "Protected Process")) -and $anyPrivRead)
+    }
+    $anySystemWrite = if ($hasSysRwField) {
+        [bool](Get-FieldValue $entry "AnySystemWrite" $false)
+    } else {
+        (($effectiveIntegrity -in @("System", "Protected Process")) -and $anyPrivWrite)
+    }
+    $isSystemConsumer = ($effectiveIntegrity -in @("System", "Protected Process")) -or $anySystemRead -or $anySystemWrite -or $anySystemExecOrLoad
+    $isUserProfilePath = ($path -match '^(?i)[a-z]:\\Users\\(?!(Public|Default|Default User|All Users)\\)[^\\]+\\')
+    $isUserTempPath    = ($isUserProfilePath -and ($path -match '(?i)\\AppData\\Local\\Temp\\'))
+    $isHkcuPath        = ($path -match '^(?i)(HKCU|HKEY_CURRENT_USER)\\' -or ($path -match '^(?i)(HKU|HKEY_USERS)\\S-1-5-21-'))
+    $isUserOwnProfileOrHive = ($isUserProfilePath -or $isHkcuPath)
+
     # ─────────────────────────────────────────────────────────────────────────
     # FALSE-POSITIVE FILTERS (LPE prompt § 2 / § 9)
     # ─────────────────────────────────────────────────────────────────────────
@@ -590,9 +629,11 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 1.5: AppExecLink Squatting (HIGH VALUE — explicit in the
-    # Security_Research_Addendum §2 for this project)
+    # Security_Research_Addendum §2 for this project; FP-9/FP-11: require a
+    # SYSTEM consumer so user-session DLL search probes in %LOCALAPPDATA% are
+    # not misclassified as LPE)
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($writableLow -or $writableMed) -and $path -match "(?i)\\AppData\\Local\\Microsoft\\WindowsApps\\") {
+    if (-not $isDirectLead -and $isSystemConsumer -and ($writableLow -or $writableMed) -and $path -match "(?i)\\AppData\\Local\\Microsoft\\WindowsApps\\") {
         $severity = "High"
         $type = "App Execution Alias Squatting"
         $exploitPrimitive = "AppExecAlias_Plant"
@@ -606,7 +647,7 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 1.6: PowerShell profile sinks (auto-loaded on every shell start)
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($writableLow -or $writableMed) -and $path -match "(?i)\\(Documents\\(WindowsPowerShell|PowerShell)\\(Microsoft\.)?(PowerShell_)?profile\.ps1|Documents\\(WindowsPowerShell|PowerShell)\\Modules\\.+\.(psm1|ps1))$") {
+    if (-not $isDirectLead -and ((-not $isUserOwnProfileOrHive) -or $isSystemConsumer) -and ($writableLow -or $writableMed) -and $path -match "(?i)\\(Documents\\(WindowsPowerShell|PowerShell)\\(Microsoft\.)?(PowerShell_)?profile\.ps1|Documents\\(WindowsPowerShell|PowerShell)\\Modules\\.+\.(psm1|ps1))$") {
         $severity = "High"
         $type = "PowerShell Profile Auto-Load Sink"
         $exploitPrimitive = "PowerShell_Profile"
@@ -615,9 +656,10 @@ foreach ($entry in $rawData) {
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 1.7: Electron app.asar tamper surface
+    # RULE 1.7: Electron app.asar tamper surface (FP-11: exclude user's own
+    # profile apps like Discord unless executed by a SYSTEM consumer)
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "(?i)\\resources\\app\.asar(\.unpacked)?(\\|$)") {
+    if (-not $isDirectLead -and ((-not $isUserOwnProfileOrHive) -or $isSystemConsumer) -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "(?i)\\resources\\app\.asar(\.unpacked)?(\\|$)") {
         $severity = "High"
         $type = "Electron app.asar Tamper"
         $exploitPrimitive = "Electron_AsarTamper"
@@ -687,30 +729,34 @@ foreach ($entry in $rawData) {
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 1.9: COM Hijack via HKCU\Software\Classes\CLSID
+    # RULE 1.9: COM Hijack via HKCU\Software\Classes\CLSID (FP-12 Fix)
+    # Gate on an actual impersonation event ($anyImpersonating) OR a verified
+    # UAC auto-elevating Windows host querying a missing (NAME NOT FOUND) CLSID.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($writableLow -or $writableMed) -and ($isPrivileged -or $isPrivilegedAny -or $anyImpersonating) -and $path -match "(?i)^(HKCU|HKEY_CURRENT_USER|HKU\\[^\\]+)\\Software\\Classes\\(CLSID|Wow6432Node\\CLSID|Interface)\\\{[0-9a-fA-F-]+\}") {
-        $severity = "High"
+    $isKnownAutoElevateComCaller = ($procs -match '(?i)\b(fodhelper|computerdefaults|sdclt|eventvwr|mmc|wsreset|slui|dismhost|cleanmgr|CompMgmtLauncher|SystemProperties\w*)\.exe\b')
+    if (-not $isDirectLead -and ($writableLow -or $writableMed) -and ($anyImpersonating -or ($isNameNotFound -and $isKnownAutoElevateComCaller)) -and $path -match "(?i)^(HKCU|HKEY_CURRENT_USER|HKU\\[^\\]+)\\Software\\Classes\\(CLSID|Wow6432Node\\CLSID)\\\{[0-9a-fA-F-]+\}") {
+        $severity = if ($anyImpersonating) { "Critical" } else { "High" }
         $type = "Per-User COM Hijack"
         $exploitPrimitive = "COM_Hijack_HKCU"
-        $reason = "Per-user CLSID/Interface registration. Resolved BEFORE HKLM by COM activation when the resolver runs in the user's hive. If a SYSTEM service activates this CLSID while impersonating the user, planting 'InprocServer32' / 'LocalServer32' here hijacks the activation."
-        if ($anyImpersonating) {
-            $severity = "Critical"
-            $reason += " Trace shows an impersonating actor opening this key — direct COM-hijack chain candidate."
-        }
+        $reason = "Per-user CLSID registration resolved BEFORE HKLM by COM activation when the resolver runs in the user's hive. Trace shows $(if ($anyImpersonating) { "an impersonating privileged actor ($impersonating)" } else { "an auto-elevating UAC binary ($procs)" }) resolving this key — planting 'InprocServer32' / 'LocalServer32' hijacks activation."
         $isDirectLead = $true
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 1.9b: Machine-Wide / HKCR COM Server Hijack (COM_HKLM_Hijack)
+    # RULE 1.9b: Machine-Wide / HKCR COM Server Hijack (COM_HKLM_Hijack — FP-7 Fix)
+    # Require the specific {GUID} key/subkey in HKLM\SOFTWARE\Classes to be
+    # genuinely non-admin writable (not a top-level merged HKCR container ancestor)
+    # OR the referenced server binary path ($regDataTarget) to be non-admin writable.
     # ─────────────────────────────────────────────────────────────────────────
     $isHklmComPath = ($aclSource -ne "dcom-launch-sd") -and ($path -match "(?i)^(HKLM\\SOFTWARE\\(Wow6432Node\\)?Classes|HKCR)\\(Wow6432Node\\)?(CLSID|Interface|TypeLib|AppID)\\\{[0-9a-fA-F-]+\}")
-    if (-not $isDirectLead -and $isHklmComPath -and ($isPrivileged -or $isPrivilegedAny -or $anyImpersonating) -and ($writableLow -or $writableMed -or $canDeleteOrReplace -or $hasWritableAncestor -or $regDataTargetWritableLow -or $regDataTargetWritableMed)) {
+    $isTopLevelComContainerAncestor = ($writableAncestorPath -match "(?i)^(HKLM\\SOFTWARE\\(Wow6432Node\\)?Classes|HKCR)(\\(Wow6432Node\\)?(CLSID|Interface|TypeLib|AppID))?$")
+    $isComKeyDirectlyControllable = (($writableLow -or $writableMed -or $canDeleteOrReplace) -and ($aclSource -notin @("registry-ancestor", "registry-hive-root"))) -or ($hasWritableAncestor -and (-not $isTopLevelComContainerAncestor))
+    if (-not $isDirectLead -and $isHklmComPath -and ($isSystemConsumer -or $anyImpersonating) -and ($isComKeyDirectlyControllable -or $regDataTargetWritableLow)) {
         $severity = "Critical"
         $type = "Machine-Wide COM Registration / Server Hijack"
         $exploitPrimitive = "COM_HKLM_Hijack"
-        if ($writableLow -or $writableMed -or $canDeleteOrReplace -or $hasWritableAncestor) {
-            $reason = "Privileged process ($effectiveIntegrity) queries a machine-wide COM registration key whose DACL, parent key, or ancestor key is modifiable by a non-admin or medium-IL principal (AclSource=$aclSource). Modifying InprocServer32 / LocalServer32 / TreatAs hijacks COM activation across all sessions without requiring HKCU impersonation. Effective principal: $effectivePrincipal."
+        if ($isComKeyDirectlyControllable) {
+            $reason = "Privileged process ($effectiveIntegrity) queries a machine-wide COM registration key whose specific key DACL or intermediate GUID key is modifiable by a non-admin principal (AclSource=$aclSource). Modifying InprocServer32 / LocalServer32 / TreatAs hijacks COM activation across all sessions without requiring HKCU impersonation. Effective principal: $effectivePrincipal."
         } else {
             $reason = "Privileged process ($effectiveIntegrity) queries a read-only HKLM/HKCR COM registration whose server path ('$regDataTarget') is controllable by '$regDataTargetWritableFrom' (TargetAclSource=$regDataTargetAclSource). Replacing or planting the referenced COM server binary hijacks privileged COM activation. Effective principal: $effectivePrincipal."
             $writableFrom = $regDataTargetWritableFrom
@@ -723,8 +769,11 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 1.10: HKCU\Environment hijack (SilentCleanup-class UAC bypass family)
+    # FP-12: Require an actual impersonation event OR a High-IL process reading
+    # critical execution environment variables (windir, SystemRoot, Path, ComSpec).
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($writableLow -or $writableMed) -and $path -match "(?i)^(HKCU|HKEY_CURRENT_USER|HKU\\[^\\]+)\\Environment(\\|$)") {
+    $isCriticalEnvVar = ($path -match '(?i)\\Environment\\(windir|SystemRoot|Path|ComSpec|TEMP|TMP)$')
+    if (-not $isDirectLead -and ($anyImpersonating -or ($effectiveIntegrity -eq "High" -and $isCriticalEnvVar)) -and ($writableLow -or $writableMed) -and $path -match "(?i)^(HKCU|HKEY_CURRENT_USER|HKU\\[^\\]+)\\Environment(\\|$)") {
         $severity = "High"
         $type = "Environment Variable Hijack (UAC-bypass adjacent)"
         $exploitPrimitive = "Env_Hijack_HKCU"
@@ -738,20 +787,23 @@ foreach ($entry in $rawData) {
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 1.11: Backup Semantics Open (FILE_FLAG_BACKUP_SEMANTICS indicator)
+    # RULE 1.11: Backup Semantics Open (FILE_FLAG_BACKUP_SEMANTICS — FP-13 Fix)
+    # Require a SYSTEM consumer performing a write/delete/DACL operation on a
+    # non-profile redirectable path (not read-only directory enumeration).
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $hasOpenForBackup -and ($writableLow -or $writableMed -or $anyImpersonating) -and $isFsPath) {
+    if (-not $isDirectLead -and $isSystemConsumer -and $hasOpenForBackup -and ($anyPrivWrite -or $hasSetSecurityOp -or $hasDeleteOp) -and (-not $isUserProfilePath) -and ($writableLow -or $writableMed) -and $isFsPath) {
         $severity = "Critical"
         $type = "Backup Semantics Open (DACL Override Indicator)"
         $exploitPrimitive = "BackupSemantics_DACL_Bypass"
-        $reason = "Privileged process ($effectiveIntegrity) opened a user-accessible path with FILE_FLAG_BACKUP_SEMANTICS ('Open For Backup'). When combined with active SeBackupPrivilege / SeRestorePrivilege, path redirection can bypass standard DACL enforcement on target files. Effective principal: $effectivePrincipal."
+        $reason = "Privileged process ($effectiveIntegrity) opened a user-accessible path with FILE_FLAG_BACKUP_SEMANTICS ('Open For Backup') for modification/write. When combined with active SeBackupPrivilege / SeRestorePrivilege, path redirection can bypass standard DACL enforcement on target files. Effective principal: $effectivePrincipal."
         $isDirectLead = $true
     }
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 2.0a: Signature Verification TOCTOU (Verify-then-Load without Lock)
+    # FP-9/FP-10: Require an actual SYSTEM execution/load event ($anySystemExecOrLoad).
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $hasVerifyThenLoad -and ($isPrivileged -or $isPrivilegedAny) -and ($writableLow -or $writableMed -or $canDeleteOrReplace -or $hasWritableAncestor -or $canWriteDacOrOwner) -and $isFsPath -and $path -match "\.(exe|dll|sys|msi|msp|ocx|cpl|cab|cat|ps1|vbs|js)$") {
+    if (-not $isDirectLead -and $hasVerifyThenLoad -and $anySystemExecOrLoad -and (-not $isUserProfilePath) -and ($writableLow -or $writableMed -or $canDeleteOrReplace) -and $isFsPath -and $path -match "\.(exe|dll|sys|msi|msp|ocx|cpl|cab|cat|ps1|vbs|js)$") {
         $severity = "Critical"
         $type = "Signature Verification TOCTOU (Verify-then-Load without Exclusive Lock)"
         $exploitPrimitive = "Signature_TOCTOU_Bypass"
@@ -760,9 +812,12 @@ foreach ($entry in $rawData) {
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 2.0b: Read-Only Object Replaceable via Parent Delete-Child / Recreate
+    # RULE 2.0b: Read-Only Object Replaceable via Parent Delete-Child / Recreate (FP-13 Fix)
+    # Only fire when AclSource is genuinely a parent-delete-recreate mechanism
+    # (never when the object is already directly writable via exact-file / own-profile),
+    # and require a SYSTEM consumer.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $canDeleteOrReplace -and ($isPrivileged -or $isPrivilegedAny)) {
+    if (-not $isDirectLead -and $canDeleteOrReplace -and ($aclSource -in @("parent-delete-recreate", "dir-delete-recreate", "registry-parent-delete-recreate")) -and $isSystemConsumer -and (-not $isUserOwnProfileOrHive)) {
         $severity = "Critical"
         $type = "Read-Only Target Replaceable via Parent Delete-and-Recreate"
         $exploitPrimitive = "File_DeleteChild_Recreate"
@@ -775,9 +830,11 @@ foreach ($entry in $rawData) {
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 2.0c: Check-Then-Use Reparse Point TOCTOU Race
+    # RULE 2.0c: Check-Then-Use Reparse Point TOCTOU Race (FP-13 Fix)
+    # Require a SYSTEM consumer, a junction-convertible directory component,
+    # and exclude the user's own profile.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and ($hasReparseCheckThenUse -or ($anyOpenRP -and (-not $allOpenRP) -and ($anyPrivWrite -or $hasDeleteOp -or $hasSetSecurityOp))) -and ($writableLow -or $writableMed -or $canDeleteOrReplace -or $hasWritableAncestor) -and $isFsPath) {
+    if (-not $isDirectLead -and $isSystemConsumer -and (-not $isUserProfilePath) -and $canConvertDirToJunction -and ($hasReparseCheckThenUse -or ($anyOpenRP -and (-not $allOpenRP) -and ($anySystemWrite -or $hasDeleteOp -or $hasSetSecurityOp))) -and ($writableLow -or $writableMed -or $canDeleteOrReplace -or $hasWritableAncestor) -and $isFsPath) {
         $severity = "Critical"
         $type = "Check-Then-Use Reparse Point TOCTOU Race"
         $exploitPrimitive = "CheckThenUse_Reparse_TOCTOU"
@@ -786,37 +843,35 @@ foreach ($entry in $rawData) {
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 2: Binary Planting / DLL Hijacking
+    # RULE 2: Binary Planting / DLL Hijacking (FP-9, FP-10, FP-11 Fixes)
     #
-    # Gated so that non-privileged existing user-space binaries without a
-    # privileged consumer in the trace fall through to Cognitive Queue
-    # Branch 4 (PersistenceBinary_NoPrivilegedConsumer), while:
-    #   - Any LowPriv/MedIL-writable binary in a high-priv directory
-    #   - Any binary touched by a privileged or impersonating process
-    #   - Any missing binary (NAME NOT FOUND) in a writable directory
-    # fires directly here.
+    # 1. FP-10 Fix: Only credit privileged consumption when an actual code-execution
+    #    or image-load operation occurred ($anyPrivExecOrLoad: Load Image, Process Create/Start,
+    #    or a phantom NAME NOT FOUND / PATH NOT FOUND lookup), never from an AV scan or metadata query.
+    # 2. FP-9 & FP-11 Fix: Exclude the acting user's own profile (%USERPROFILE%) unless a
+    #    non-impersonating SYSTEM process ($anySystemExecOrLoad) actually executes or probes the binary.
     # ─────────────────────────────────────────────────────────────────────────
     if (-not $isDirectLead -and $isFsPath -and $path -match "\.(exe|dll|sys|cpl|ocx|efi|scr|msi|msp|msc|com|hta|jar|xll|wll|xla|drv|tlb|node)$") {
         $isHighPrivDir = ($path -match "(?i)(System32|SysWOW64|Program Files|ProgramData\\[^\\]+\\|\\Windows\\)")
-        $shouldFireRule2 = ($isHighPrivDir -and ($writableLow -or $writableMed)) `
-            -or ($isPrivilegedAny -and ($writableLow -or $writableMed -or $writableHigh)) `
-            -or ($anyImpersonating -and ($writableLow -or $writableMed)) `
-            -or ($isNameNotFound -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)))
+        $shouldFireRule2 = if ($isUserProfilePath) {
+            ($anySystemExecOrLoad -and $writableLow)
+        } else {
+            ($isHighPrivDir -and $writableLow -and $anySystemExecOrLoad) `
+                -or ($anySystemExecOrLoad -and ($writableLow -or $writableMed)) `
+                -or ($anyPrivExecOrLoad -and $writableLow -and (-not $isUserProfilePath))
+        }
 
         if ($shouldFireRule2) {
-            if ($isHighPrivDir) {
+            if ($anySystemExecOrLoad -and ($isHighPrivDir -or $writableLow)) {
                 $severity = "Critical"
-                $type = "Binary Planting (High-Priv Dir)"
+                $type = "Binary Planting (High-Priv / SYSTEM Execution)"
                 $exploitPrimitive = "Binary_Plant_HighPriv"
-                $reason = "Writable executable under a privileged directory. If loaded by a SYSTEM/High process, attacker gets code execution at that integrity with zero special privileges."
+                $reason = "Writable executable or phantom DLL loaded/probed by a SYSTEM process ($procs). Planting or replacing this binary yields code execution as $effectivePrincipal."
             } else {
                 $severity = "High"
-                $type = "Binary Planting (User Space)"
+                $type = "Binary Planting (User Space / Cross-Session)"
                 $exploitPrimitive = "Binary_Plant_UserSpace"
-                $reason = "Writable executable. Prone to DLL search-order hijacking or direct execution. No privileges required to replace; impact depends on what principal next executes it."
-            }
-            if ($isPrivileged) {
-                $reason += " LOADED BY PRIVILEGED PROCESS ($effectiveIntegrity) → direct code execution at that integrity."
+                $reason = "Writable executable outside the user profile loaded/probed by $procs ($effectiveIntegrity). Prone to DLL search-order hijacking or cross-user persistence."
             }
             $isDirectLead = $true
         }
@@ -825,7 +880,7 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 2.1: SxS / DotLocal Manifest Hijacking
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isFsPath -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "\.(manifest|local)$") {
+    if (-not $isDirectLead -and $isFsPath -and ((-not $isUserProfilePath) -or $isSystemConsumer) -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "\.(manifest|local)$") {
         $severity = "Critical"
         $type = "SxS / DotLocal Manifest Poisoning"
         $exploitPrimitive = "SxS_DotLocal"
@@ -836,7 +891,7 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 2.2: Package / Dependency Hijacking
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isFsPath -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "(node_modules|site-packages|vendor\\|gems\\|\\.cargo\\registry)") {
+    if (-not $isDirectLead -and $isFsPath -and ((-not $isUserProfilePath) -or $isSystemConsumer) -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "(node_modules|site-packages|vendor\\|gems\\|\\.cargo\\registry)") {
         $severity = "Critical"
         $type = "Dependency / Package Subversion"
         $exploitPrimitive = "Dependency_Hijack"
@@ -858,21 +913,21 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 2.4: LNK Shortcut Poisoning + URL/Theme/PIF coercion
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isFsPath -and ($writableLow -or $writableMed) -and $path -match "\.lnk$") {
+    if (-not $isDirectLead -and $isFsPath -and ((-not $isUserProfilePath) -or $isSystemConsumer) -and ($writableLow -or $writableMed) -and $path -match "\.lnk$") {
         $severity = "High"
         $type = "LNK Shortcut Hijacking"
         $exploitPrimitive = "LNK_Hijack"
         $reason = "Writable .lnk shortcut. Modify target to redirect execution; or set Icon to UNC for NTLM coercion (CVE-2025-50154 family). No privileges needed."
         $isDirectLead = $true
     }
-    if (-not $isDirectLead -and $isFsPath -and ($writableLow -or $writableMed) -and $path -match "\.url$") {
+    if (-not $isDirectLead -and $isFsPath -and ((-not $isUserProfilePath) -or $isSystemConsumer) -and ($writableLow -or $writableMed) -and $path -match "\.url$") {
         $severity = "High"
         $type = ".URL Internet Shortcut NTLM Coercion"
         $exploitPrimitive = "URL_NTLM_Coerce"
         $reason = "Writable '.url' Internet shortcut. CVE-2024-43451 family — 'IconFile=\\\\attacker\\share\\icon.ico' triggers NTLMv2 from any user who interacts with the shortcut (single click, right-click, drag-move). Capture with Responder; relay or crack."
         $isDirectLead = $true
     }
-    if (-not $isDirectLead -and $isFsPath -and ($writableLow -or $writableMed) -and $path -match "\.(theme|themepack|deskthemepack)$") {
+    if (-not $isDirectLead -and $isFsPath -and ((-not $isUserProfilePath) -or $isSystemConsumer) -and ($writableLow -or $writableMed) -and $path -match "\.(theme|themepack|deskthemepack)$") {
         $severity = "High"
         $type = "Theme NTLM Coercion (CVE-2024-21320 family)"
         $exploitPrimitive = "Theme_NTLM_Coerce"
@@ -883,7 +938,7 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 2.5: desktop.ini IconResource SMB coercion (Section 8 of addendum)
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isFsPath -and ($writableLow -or $writableMed) -and $path -match "(?i)\\desktop\.ini$") {
+    if (-not $isDirectLead -and $isFsPath -and ((-not $isUserProfilePath) -or $isSystemConsumer) -and ($writableLow -or $writableMed) -and $path -match "(?i)\\desktop\.ini$") {
         $severity = "Medium"
         $type = "desktop.ini IconResource Coercion"
         $exploitPrimitive = "DesktopIni_Coerce"
@@ -895,7 +950,9 @@ foreach ($entry in $rawData) {
     # RULE 4: Scheduled Task XML & TaskCache SD (placed BEFORE Rule 3/5 so
     # \System32\Tasks\... is not shadowed by generic Tasks\ or SMB_Coercion)
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $path -match "(?i)\\(System32|SysWOW64)\\Tasks\\.+$|\\schedule\\taskcache\\tree\\") {
+    $isTaskXmlPath = ($path -match "(?i)\\(System32|SysWOW64)\\Tasks\\.+$")
+    $isTaskCacheAnomaly = ($path -match "(?i)\\schedule\\taskcache\\tree\\") -and ($aclSource -eq "taskcache-sd" -or $operation -eq "TaskCache_SD_Audit" -or $writableLow -or $writableMed)
+    if (-not $isDirectLead -and ($isTaskXmlPath -or $isTaskCacheAnomaly)) {
         if ($aclSource -eq "taskcache-sd" -or $operation -eq "TaskCache_SD_Audit") {
             $exploitPrimitive = "ScheduledTask_OnDemand_Run"
             $severity = "High"
@@ -917,12 +974,15 @@ foreach ($entry in $rawData) {
     }
 
     # ─────────────────────────────────────────────────────────────────────────
-    # RULE 3: AutoRun / Script Persistence
+    # RULE 3: AutoRun / Script Persistence (FP-11: exclude user's own profile
+    # scripts unless located in an actual Startup/Run persistence location or
+    # executed by a SYSTEM consumer)
     # ─────────────────────────────────────────────────────────────────────────
-    $isPersistenceLocation = ($path -match "(?i)(Startup|\\CurrentVersion\\Run(Once|OnceEx|Services|ServicesOnce)?(\\|$)|\\Windows\\Tasks\\|wbem\\mof|scripts\\(Startup|Logon|Shutdown|Logoff))")
+    $isPersistenceLocation = ($path -match "(?i)(\\Start Menu\\Programs\\Startup(\\|$)|\\CurrentVersion\\Run(Once|OnceEx|Services|ServicesOnce)?(\\|$)|\\Windows\\Tasks\\|wbem\\mof|scripts\\(Startup|Logon|Shutdown|Logoff))")
     $isScriptExt = ($path -match "(?i)\.(bat|ps1|psm1|psd1|vbs|vbe|cmd|wsf|js|jse|wsh)$")
     if (-not $isDirectLead -and ($writableLow -or $writableMed) -and (
-        $isPersistenceLocation -or ($isScriptExt -and ($isPrivilegedAny -or $anyImpersonating -or $isNameNotFound))
+        ($isPersistenceLocation -and ((-not $isUserOwnProfileOrHive) -or $isSystemConsumer)) -or
+        ($isScriptExt -and (-not $isUserProfilePath) -and ($isSystemConsumer -or $anyImpersonating))
     )) {
         $severity = "High"
         $type = "AutoRun / Script Persistence"
@@ -934,9 +994,11 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 8: Config Poisoning — Structured Detection (placed BEFORE generic
     # Rule 5/6/7 path-redirection rules so privileged reads of .config/.xml/.json
-    # by framework hosts classify as Config_Poison rather than SMB_Coercion)
+    # by framework hosts classify as Config_Poison rather than SMB_Coercion).
+    # FP-11: Exclude the acting user's own profile files (ContentDeliveryManager
+    # Tips XML, user settings JSON) from LowPriv config poisoning.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isFsPath -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "\.(config|xml|json|yml|yaml)$") {
+    if (-not $isDirectLead -and $isFsPath -and (-not $isUserOwnProfileOrHive) -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and $path -match "\.(config|xml|json|yml|yaml)$") {
         $isFrameworkHost = $false
         foreach ($fh in $frameworkHosts) {
             if ($procs -match "(?i)\b$([regex]::Escape($fh))\b") { $isFrameworkHost = $true; break }
@@ -947,7 +1009,7 @@ foreach ($entry in $rawData) {
             if ($path -match $pattern) { $isExploitableConfig = $true; break }
         }
 
-        if ($isExploitableConfig -or $isFrameworkHost) {
+        if ($isExploitableConfig -or ($isFrameworkHost -and $isSystemConsumer)) {
             $severity = "High"
             $type = "Config Poisoning / Assembly Redirect"
             $exploitPrimitive = "Config_Poison"
@@ -968,15 +1030,18 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 9: Certificate / Crypto Store Planting (placed BEFORE generic
     # Rule 5/6/7 path-redirection rules so privileged cert reads/writes classify
-    # as Cert_Plant rather than SMB_Coercion)
+    # as Cert_Plant rather than SMB_Coercion).
+    # FP-11: Exclude the acting user's own DPAPI/crypto keys in their profile/HKCU,
+    # and require LowPriv/MedIL writability (standard HKLM Root CA keys are always
+    # Admin-writable by design).
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($writableLow -or $writableMed -or ($writableHigh -and $isPrivilegedAny)) -and ($path -match "\.(cer|crt|pfx|p12|pem|key|p7b)$" -or
+    if (-not $isDirectLead -and (-not $isUserOwnProfileOrHive) -and ($writableLow -or $writableMed) -and ($path -match "\.(cer|crt|pfx|p12|pem|key|p7b)$" -or
         $path -match "(?i)(Crypto\\Keys|Certificate|PKI|AuthRoot|ROOT\\Certificates|SystemCertificates\\Root|\\ssl\\certs\\)")) {
         $severity = "High"
         $type = "Certificate / Crypto Store Planting"
         $exploitPrimitive = "Cert_Plant"
         $reason = "Writable certificate or crypto store path. Plant trusted root CA to enable MitM, or inject code-signing cert to bypass signature checks. No privileges needed to write."
-        if ($isPrivileged) {
+        if ($isSystemConsumer) {
             $severity = "Critical"
             $reason += " CONSUMED BY PRIVILEGED PROCESS ($effectiveIntegrity) → system-wide trust manipulation."
         }
@@ -987,7 +1052,7 @@ foreach ($entry in $rawData) {
     # RULE 7: Pipe Planting via Path Redirection (placed BEFORE Rule 5 so
     # missing local paths with explicit SQOS levels are not shadowed by Rule 5)
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $isNameNotFound -and $writableLow -and
+    if (-not $isDirectLead -and $isSystemConsumer -and $isNameNotFound -and $writableLow -and
         ($path -notmatch "^\\\\\.\\pipe\\") -and ($path -match "^[a-zA-Z]:\\") -and ($sqos -ne "NotSpecified")) {
         $severity = "High"
         $type = "Pipe Planting via Path Redirection"
@@ -1007,8 +1072,12 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 5.1: Privileged Security Descriptor Modification (SetSecurityFile / RegSetInfoKey)
+    # FP-13: Require SYSTEM consumer, exclude user's own profile/hive, for FS
+    # paths require a directory component convertible to an NTFS junction, and
+    # for registry paths require KEY_CREATE_LINK ($canCreateRegLink) so the DACL
+    # write can actually be redirected.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $hasSetSecurityOp -and ($writableLow -or $hasWritableAncestor)) {
+    if (-not $isDirectLead -and $isSystemConsumer -and $hasSetSecurityOp -and (-not $isUserOwnProfileOrHive) -and ($writableLow -or $hasWritableAncestor) -and (($isFsPath -and $canConvertDirToJunction) -or ((-not $isFsPath) -and $canCreateRegLink))) {
         $severity = "Critical"
         $type = "Privileged Security Descriptor Modification on Redirectable Path"
         $exploitPrimitive = "Arbitrary_DACL_Overwrite"
@@ -1018,8 +1087,10 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 5.2: Privileged File/Directory Deletion (SetDispositionInformationFile / DeleteOnClose)
+    # FP-13: Require SYSTEM consumer, convertible directory for junction redirect,
+    # and exclude non-Temp user-profile paths.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $hasDeleteOp -and ($writableLow -or $hasWritableAncestor) -and $isFsPath) {
+    if (-not $isDirectLead -and $isSystemConsumer -and $hasDeleteOp -and $canConvertDirToJunction -and ($writableLow -or $hasWritableAncestor) -and $isFsPath -and ((-not $isUserProfilePath) -or ($isUserTempPath -and $anySystemWrite))) {
         $severity = "Critical"
         $type = "Privileged File/Directory Deletion on Redirectable Path"
         $exploitPrimitive = "Arbitrary_Delete_ConfigMsi_LPE"
@@ -1030,7 +1101,7 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 5.3: Privileged File Move / Rename (SetRenameInformationFile)
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $hasRenameOp -and ($writableLow -or $hasWritableAncestor) -and $isFsPath) {
+    if (-not $isDirectLead -and $isSystemConsumer -and $hasRenameOp -and $canConvertDirToJunction -and ($writableLow -or $hasWritableAncestor) -and $isFsPath -and ((-not $isUserProfilePath) -or ($isUserTempPath -and $anySystemWrite))) {
         $severity = "Critical"
         $type = "Privileged File Move / Rename on Redirectable Path"
         $exploitPrimitive = "Arbitrary_Move_FileRename"
@@ -1040,8 +1111,10 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 5.4: Ancestor Directory Junction Redirect (OpenReparsePoint Bypass)
+    # FP-13: Require SYSTEM consumer, exclude user's own profile, and require
+    # the ancestor directory to actually be convertible to an NTFS junction.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $allOpenRP -and $hasWritableAncestor -and $writableLow -and $isFsPath) {
+    if (-not $isDirectLead -and $isSystemConsumer -and (-not $isUserProfilePath) -and $canConvertDirToJunction -and $allOpenRP -and $hasWritableAncestor -and $writableLow -and $isFsPath) {
         $severity = "Critical"
         $type = "Ancestor Directory Junction Redirect (OpenReparsePoint Bypass)"
         $exploitPrimitive = "Parent_Directory_Reparse_Bypass"
@@ -1051,15 +1124,12 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 5: SMB / NTLM Coercion via Path Redirection (LPE prompt §3.5)
-    #
-    # Gating: requires (a) a low-priv writable path — the entire exploit is a
-    # low-priv user planting an NTFS junction → drive-letter → \\attacker\share,
-    # so admin-only-writable paths can't trigger this primitive; admin already
-    # has SYSTEM-equivalent surface elsewhere. (b) a filesystem path — you can't
-    # plant an NTFS junction on a registry key.
+    # FP-13: Require SYSTEM consumer, convertible parent/ancestor directory for
+    # NTFS junction planting (standard users lack SeCreateSymbolicLinkPrivilege
+    # for standalone file symlinks), and exclude the acting user's own profile.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $opDirection -eq "Read" `
-        -and $writableLow -and $isFsPath) {
+    if (-not $isDirectLead -and $isSystemConsumer -and $opDirection -eq "Read" `
+        -and (-not $isUserProfilePath) -and $canConvertDirToJunction -and $writableLow -and $isFsPath) {
         $severity = "Critical"
         $type = "SMB / NTLM Coercion Candidate"
         $exploitPrimitive = "SMB_Coercion"
@@ -1076,9 +1146,11 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 6: Arbitrary Write via Oplock + Junction (LPE prompt §3.5 + §3.7)
+    # FP-13: Require SYSTEM consumer, convertible directory for NTFS junction
+    # swap, and exclude the acting user's own profile.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($isPrivileged -and $opDirection -eq "Write" -or $anyPrivWrite) `
-        -and $writableLow -and $isFsPath) {
+    if (-not $isDirectLead -and $isSystemConsumer -and ($opDirection -eq "Write" -or $anySystemWrite) `
+        -and (-not $isUserProfilePath) -and $canConvertDirToJunction -and $writableLow -and $isFsPath) {
         $severity = "Critical"
         $type = "Arbitrary Write via Oplock+Junction"
         $exploitPrimitive = "Oplock_ArbitraryWrite"
@@ -1086,7 +1158,7 @@ foreach ($entry in $rawData) {
         if ($path -match "\.(tmp|log|cache|dat|bak|old|etl|wer)$") {
             $reason += " Temp/cache/log file pattern → high likelihood of repeated writes (reliable trigger)."
         }
-        if ($anyPrivRead -and $anyPrivWrite) {
+        if ($anySystemRead -and $anySystemWrite) {
             $reason += " BOTH privileged READ and WRITE observed → strong race-window opportunity (TOCTOU between check and consume)."
         }
         $isDirectLead = $true
@@ -1094,8 +1166,10 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 10.1: Registry Query Buffer Sizing Double-Read (BUFFER OVERFLOW)
+    # FP-13: Require SYSTEM consumer; if key is in HKCU, require an actual
+    # impersonation event ($anyImpersonating).
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and $hasBufferOverflow -and ($writableLow -or $writableMed) -and $path -match "^HK") {
+    if (-not $isDirectLead -and $isSystemConsumer -and $hasBufferOverflow -and ((-not $isHkcuPath) -or $anyImpersonating) -and ($writableLow -or $writableMed) -and $path -match "^HK") {
         $severity = "High"
         $type = "Registry Query Buffer Sizing Double-Read (TOCTOU Indicator)"
         $exploitPrimitive = "Registry_BufferOverflow_TOCTOU"
@@ -1105,15 +1179,18 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 10: Registry Path Coercion via REG_LINK
+    # FP-13: Require SYSTEM consumer, an actual impersonation event when in HKCU,
+    # and a privileged write/security/delete sink that REG_LINK redirection can
+    # weaponize into an elevation primitive.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $isPrivileged -and ($writableLow -or $writableMed) -and ($path -match "^HKCU" -or $path -match "^HKEY_CURRENT_USER" -or $path -match "^HKU\\" -or $path -match "^HKEY_USERS\\")) {
+    if (-not $isDirectLead -and $isSystemConsumer -and $anyImpersonating -and ($opDirection -eq "Write" -or $anySystemWrite -or $hasSetSecurityOp -or $hasDeleteOp) -and ($writableLow -or $writableMed) -and ($path -match "^HKCU" -or $path -match "^HKEY_CURRENT_USER" -or $path -match "^HKU\\" -or $path -match "^HKEY_USERS\\")) {
         if (-not $allOpenLink) {
             $severity = "Critical"
             $type = "Registry Path Coercion Candidate"
             $exploitPrimitive = "Registry_Coercion"
-            $reason = "PRIVILEGED PROCESS ($effectiveIntegrity) accesses a user-writable registry key without REG_OPTION_OPEN_LINK. Plant a REG_LINK redirecting elsewhere in the user's hive. NO SPECIAL PRIVILEGES REQUIRED. Effective principal: $effectivePrincipal."
+            $reason = "PRIVILEGED PROCESS ($effectiveIntegrity) modifies/deletes a user-writable registry key while impersonating without REG_OPTION_OPEN_LINK. Plant a REG_LINK redirecting elsewhere in the registry. NO SPECIAL PRIVILEGES REQUIRED. Effective principal: $effectivePrincipal."
             if ($anyImpersonating) {
-                $reason += " Impersonation context observed → consumer is reading USER's hive while running as user — classic CVE-2014-6322 archetype."
+                $reason += " Impersonation context observed → consumer is accessing USER's hive while impersonating — classic CVE-2014-6322 archetype."
             }
             if ($anyOpenLink) {
                 $reason += " (Caveat: at least one observed open used REG_OPTION_OPEN_LINK — target an open that omits the flag.)"
@@ -1128,16 +1205,16 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 10.2: Registry Value Data References Filesystem / UNC Path
-    # Covers BOTH:
-    #   (a) Read-only HKLM/HKCU registry key read by a privileged process whose
-    #       value data points to a controllable file/directory target (via leaf
-    #       ACL, WRITE_DAC/Owner, parent delete+recreate, missing path creation,
-    #       or replaceable ancestor directory), AND
-    #   (b) Writable registry key whose value data references a file/UNC path.
+    # FP-7/FP-13: Require SYSTEM consumer; do not treat user's own HKCU keys
+    # without impersonation, user-profile file targets, or read-only registry
+    # values pointing merely to base directories (e.g. C:\ProgramData) as LPE leads.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($isPrivileged -or $isPrivilegedAny) -and (-not [string]::IsNullOrWhiteSpace($regDataPath)) -and $path -match "^HK") {
-        $targetControllable = ($regDataTargetWritableLow -or $regDataTargetWritableMed -or $regDataTargetWritableAC)
-        $keyControllable    = ($writableLow -or $writableMed -or $writableAppContainer)
+    if (-not $isDirectLead -and $isSystemConsumer -and ((-not $isHkcuPath) -or $anyImpersonating) -and (-not [string]::IsNullOrWhiteSpace($regDataPath)) -and $path -match "^HK") {
+        $targetDest = if (-not [string]::IsNullOrWhiteSpace($regDataTarget)) { $regDataTarget } else { $regDataPath }
+        $isTargetInUserProfile = ($targetDest -match '^(?i)[a-z]:\\Users\\(?!(Public|Default|Default User|All Users)\\)[^\\]+\\')
+        $isTargetFileOrUnc     = ($targetDest -match '(?i)\.(dll|exe|sys|drv|ocx|cpl|ps1|psm1|psd1|bat|cmd|vbs|js|wsf|hta|msc|config|xml|json|ini|yml|yaml|jar|py)$') -or ($targetDest -match '^\\\\')
+        $keyControllable       = (-not $isHkcuPath) -and ($aclSource -notin @("registry-ancestor", "registry-hive-root")) -and ($writableLow -or $writableMed -or $writableAppContainer)
+        $targetControllable    = (-not $isTargetInUserProfile) -and $isTargetFileOrUnc -and ($regDataTargetWritableLow -or $regDataTargetWritableMed -or $regDataTargetWritableAC)
         if ($targetControllable -or $keyControllable) {
             $severity = if ($regDataPath -match "(?i)\.(dll|exe|sys|drv|ocx|cpl|ps1|psm1|bat|cmd|vbs|js|wsf|hta|msc)$") { "Critical" } else { "High" }
             $type = if ($targetControllable -and -not $keyControllable) {
@@ -1146,7 +1223,6 @@ foreach ($entry in $rawData) {
                 "Writable Registry Value Referencing File/UNC Path"
             }
             $exploitPrimitive = "Registry_Data_Path_Reference"
-            $targetDest = if (-not [string]::IsNullOrWhiteSpace($regDataTarget)) { $regDataTarget } else { $regDataPath }
             if ($targetControllable -and -not $keyControllable) {
                 $reason = "PRIVILEGED PROCESS ($effectiveIntegrity) reads registry key '$path' whose Data references controllable filesystem path '$targetDest' (writable from '$regDataTargetWritableFrom' via ACL mechanism '$regDataTargetAclSource'; DeleteOrReplace=$regDataTargetCanDeleteOrReplace, ReplaceableAncestor=$regDataTargetHasWritableAncestor '$regDataTargetWritableAncestorPath'). Even though the registry key itself is read-only, an attacker can control or replace the referenced target on disk. Effective principal: $effectivePrincipal."
                 if ($writableFrom -in @('None', 'HighILAdmin') -and $regDataTargetWritableFrom -notin @('None', '')) {
@@ -1167,8 +1243,11 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 11: DACL Modification Rights (WRITE_DAC / WRITE_OWNER / Owner Rights)
+    # FP-13: Only fire when the resource is outside the user's own profile/hive,
+    # consumed by SYSTEM, and controllable specifically via DACL/ownership rights
+    # rather than falling through from normal user-writable files.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and ($isPrivileged -or $isPrivilegedAny) -and $canWriteDacOrOwner -and ($writableLow -or $writableMed -or $writableAppContainer)) {
+    if (-not $isDirectLead -and $isSystemConsumer -and (-not $isUserOwnProfileOrHive) -and $canWriteDacOrOwner -and ($aclSource -in @("write-dac-owner", "owner-implicit-writedac")) -and ($writableLow -or $writableMed -or $writableAppContainer)) {
         $severity = "High"
         $type = "DACL / Ownership Modification Rights on Privileged Resource"
         $exploitPrimitive = "ACL_WriteDac_WriteOwner"
@@ -1180,15 +1259,15 @@ foreach ($entry in $rawData) {
 
     # ─────────────────────────────────────────────────────────────────────────
     # RULE 12: AppContainer / Low-IL Sandbox Escape Surface (Rev 3.4)
-    # Fires when a path is controllable from an AppContainer / Low-IL sandbox
-    # perspective (ALL APPLICATION PACKAGES S-1-15-2-1, LPAC S-1-15-2-2,
-    # Capability SIDs S-1-15-3-*, or Low Mandatory Level) and accessed by a
-    # Medium/High/System process outside the sandbox.
+    # FP-13: Keep strictly in the AppContainer -> Medium/High/System sandbox-escape
+    # perspective ($writableAppContainer -and -not $writableLow) so general
+    # LowPriv-writable files do not fall through into Sandbox_Escape.
     # ─────────────────────────────────────────────────────────────────────────
-    if (-not $isDirectLead -and $writableAppContainer -and ($isPrivileged -or $isPrivilegedAny -or $effectiveIntegrity -in @("Medium", "High", "System"))) {
-        $severity = if ($isPrivileged -or $isPrivilegedAny) { "Critical" } else { "High" }
+    if (-not $isDirectLead -and $writableAppContainer -and (-not $writableLow) -and ($isSystemConsumer -or $isPrivileged -or $effectiveIntegrity -in @("Medium", "High", "System"))) {
+        $severity = if ($isSystemConsumer -or $isPrivileged) { "Critical" } else { "High" }
         $type = "AppContainer / Low-IL Sandbox Escape Surface"
         $exploitPrimitive = "AppContainer_Sandbox_Escape"
+        $writableFrom = "AppContainer"
         $reason = "Resource is controllable from an AppContainer / Low-IL sandbox context (ACL mechanism: '$aclSource') and consumed by a higher-integrity process ($effectiveIntegrity). Enables cross-boundary modification or IPC/reparse redirection from a sandboxed process. Effective principal: $effectivePrincipal."
         $isDirectLead = $true
     } elseif ($isDirectLead -and $writableAppContainer) {
@@ -1200,7 +1279,7 @@ foreach ($entry in $rawData) {
     # ─────────────────────────────────────────────────────────────────────────
 
     # RULE 13: RPC Unauthenticated / Non-Impersonating Path Sink (RPC_Unauthenticated_PathSink)
-    if ((-not [string]::IsNullOrWhiteSpace($rpcContext)) -and ($isPrivileged -or $isPrivilegedAny) -and ($writableLow -or $writableMed -or $canDeleteOrReplace -or $hasWritableAncestor)) {
+    if ((-not [string]::IsNullOrWhiteSpace($rpcContext)) -and $isSystemConsumer -and ($writableLow -or $writableMed -or $canDeleteOrReplace)) {
         if (-not $isDirectLead -or (-not $anyImpersonating)) {
             $severity = "Critical"
             $type = "RPC Server Handler Accessing Controllable Path ($rpcContext)"
@@ -1215,7 +1294,7 @@ foreach ($entry in $rawData) {
 
     # RULE 14: WMI LocalSystemHost Provider Path Sink (WMI_LocalSystemHost_Sink)
     $isWmiHost = ($procs -match '(?i)\bwmiprvse\.exe\b') -or (-not [string]::IsNullOrWhiteSpace($wmiContext)) -or ($path -match '^WMI:\\')
-    if ($isWmiHost -and ($isPrivileged -or $isPrivilegedAny) -and ($writableLow -or $writableMed -or $canDeleteOrReplace -or $hasWritableAncestor) -and (-not $anyImpersonating)) {
+    if ($isWmiHost -and $isSystemConsumer -and (-not $isUserOwnProfileOrHive) -and ($writableLow -or $writableMed) -and (-not $anyImpersonating)) {
         if (-not $isDirectLead -or $path -match '^WMI:\\' -or (-not [string]::IsNullOrWhiteSpace($wmiContext))) {
             $severity = "Critical"
             $type = "WMI Provider Accessing Controllable Resource as Pure SYSTEM"
@@ -1352,7 +1431,7 @@ foreach ($entry in $rawData) {
 
                 if ($isDirectLead) {
                     $reason += " -> INTERACTED WITH LOLBIN: $bin (severity escalated, extension '$extension' is consumable by $bin)"
-                } else {
+                } elseif ((-not $isUserOwnProfileOrHive) -or $isSystemConsumer) {
                     $type = "LOLBin Proxy Target"
                     $exploitPrimitive = "LOLBin_Proxy"
                     $reason = "File ($extension) queried by $bin — a known proxy-execution LOLBin for this extension. Re-confirm parsing path before claiming RCE; some LOLBins parse only specific embedded constructs (e.g. msbuild needs an embedded '<Target>' element with a '<Tasks.Code>' task)."

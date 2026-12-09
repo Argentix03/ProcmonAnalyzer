@@ -124,7 +124,7 @@ $mockData = @(
         WritableFrom = "LowPriv"
     },
     [PSCustomObject]@{
-        Path = "C:\Users\Alice\AppData\Local\Temp\partial_reparse_open.dat"
+        Path = "C:\ProgramData\VendorSvc\Temp\partial_reparse_open.dat"
         RelatedProcesses = "svchost.exe"
         Operation = "CreateFile"
         Result = "SUCCESS"
@@ -255,6 +255,8 @@ $mockData = @(
         Detail = "Length: 512"
         Integrity = "System"
         HighestIntegrity = "System"
+        Impersonating = "DESKTOP\Alice"
+        AnyImpersonating = $true
         HasBufferOverflow = $true
         AnyPrivRead = $true
         WritableByLowPriv = $true

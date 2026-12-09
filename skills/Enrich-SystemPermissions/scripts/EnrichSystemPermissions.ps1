@@ -729,13 +729,18 @@ foreach ($svcKey in $svcItems) {
                 }
             }
             if (-not $emittedDriverLead) {
+                # Note (FP-1 Fix): HKLM\SYSTEM\CurrentControlSet\Services\<drv>\Security is the SCM Service SD,
+                # NOT the \Device\<drv> _DEVICE_OBJECT SD. In SCM service rights, 0x1 is SERVICE_QUERY_CONFIG
+                # (granted to BUILTIN\Users on almost all services), which collides with FILE_READ_DATA (0x1).
+                # Only flag a registry driver Security blob if it grants actual SCM SERVICE_CHANGE_CONFIG (0x2)
+                # or WRITE_DAC (0x40000) / WRITE_OWNER (0x80000) to LowPriv/AppContainer.
                 $secSubKey = $svcKey.OpenSubKey("Security")
                 if ($null -ne $secSubKey) {
                     $drvSdBytes = $secSubKey.GetValue("Security")
                     $secSubKey.Close()
                     if ($drvSdBytes -is [byte[]] -and $drvSdBytes.Length -ge 20) {
-                        # FILE_WRITE_DATA (0x2) | FILE_READ_DATA (0x1) | GENERIC_WRITE (0x40000000) | GENERIC_ALL (0x10000000) | WRITE_DAC (0x40000)
-                        $drvEval = Evaluate-RawSecurityDescriptor -RawBytes $drvSdBytes -TargetMask 0x500C0003
+                        # SERVICE_CHANGE_CONFIG (0x2) | WRITE_DAC (0x40000) | WRITE_OWNER (0x80000) | GENERIC_WRITE (0x40000000) | GENERIC_ALL (0x10000000)
+                        $drvEval = Evaluate-RawSecurityDescriptor -RawBytes $drvSdBytes -TargetMask 0x500C0002
                         if ($drvEval.LowPriv -or $drvEval.AppContainer) {
                             $devLead = [PSCustomObject]@{
                                 ServiceName  = $svcName
@@ -745,15 +750,15 @@ foreach ($svcKey in $svcItems) {
                             }
                             $deviceAudit.Add($devLead)
                             $directLeads.Add([PSCustomObject]@{
-                                Severity           = "High"
-                                Type               = "Kernel Driver Registry Security Descriptor Grants User Access"
-                                ExploitPrimitive   = "Kernel_Device_IOCTL_Surface"
+                                Severity           = "Critical"
+                                Type               = "Kernel Driver SCM Service Security Descriptor Allows Reconfiguration / DACL Takeover"
+                                ExploitPrimitive   = "Service_BinaryPath"
                                 EscalationCategory = if ($drvEval.WritableFrom -eq "AppContainer") { "Sandbox_Escape" } else { "LPE" }
                                 ResearchPromptId   = if ($drvEval.WritableFrom -eq "AppContainer") { "sandbox_escape" } else { "admin_kernel" }
-                                Path               = "\Device\$svcName"
-                                Processes          = "System ($svcName)"
-                                Operations         = "DeviceIoControl / CreateFile"
-                                DetailedReason     = "Kernel driver '$svcName' ($imgPath) defines an explicit Security Descriptor under Services\$svcName\Security that grants device access or DACL modification rights to '$($drvEval.WritableFrom)' (SDDL: $($drvEval.Sddl)). Any valid handle to this device allows sending FILE_ANY_ACCESS IOCTLs."
+                                Path               = "HKLM\SYSTEM\CurrentControlSet\Services\$svcName"
+                                Processes          = "services.exe ($svcName)"
+                                Operations         = "ChangeServiceConfig / WriteDac"
+                                DetailedReason     = "Kernel driver service '$svcName' ($imgPath) has an SCM Service Security Descriptor under Services\$svcName\Security granting SERVICE_CHANGE_CONFIG, WRITE_DAC, or WRITE_OWNER to '$($drvEval.WritableFrom)' (SDDL: $($drvEval.Sddl))."
                                 EffectivePrincipal = "System"
                                 Integrity          = "System"
                                 HighestIntegrity   = "System"
@@ -762,7 +767,7 @@ foreach ($svcKey in $svcItems) {
                                 WritableByMediumILAdmin = $drvEval.MediumILAdmin
                                 WritableByHighILAdmin = $true
                                 WritableFrom       = $drvEval.WritableFrom
-                                AclSource          = "driver-registry-sd"
+                                AclSource          = "service-scm-sd"
                             })
                         }
                     }
@@ -926,6 +931,56 @@ foreach ($svcKey in $svcItems) {
 # ═══════════════════════════════════════════════════════════════════════════════
 if (-not $Silent) { Write-Host "[*] Auditing Scheduled Task 'TaskCache' Security Descriptors..." -ForegroundColor Cyan }
 
+function Test-TaskActionBinaryControllableLowPriv {
+    param([string]$ActionCommand)
+    if ([string]::IsNullOrWhiteSpace($ActionCommand)) { return $false }
+    if ($ActionCommand -match '^COM:\{[0-9a-fA-F-]+\}$') { return $false }
+    $s = $ActionCommand.Trim()
+    if ($s -match '->\s*(.+)$') { $s = $matches[1].Trim() }
+    $s = [Environment]::ExpandEnvironmentVariables($s)
+    $exePath = ""
+    if ($s.StartsWith('"') -and $s -match '^"([^"]+)"') {
+        $exePath = $matches[1].Trim()
+    } elseif ($s -match '(?i)^([a-z]:\\[^\r\n"*?<>|]+?\.(?:exe|dll|bat|cmd|ps1|vbs|js|wsf|msc))\b') {
+        $exePath = $matches[1].Trim()
+    } else {
+        $exePath = ($s -split '\s+')[0].Trim('"')
+    }
+    if ([string]::IsNullOrWhiteSpace($exePath) -or $exePath -notmatch '^[a-zA-Z]:\\') { return $false }
+    if ($exePath -match '(?i)^c:\\windows\\(system32|syswow64|servicing|winsxs)\\') { return $false }
+
+    try {
+        if ([System.IO.File]::Exists($exePath)) {
+            $fAcl = Get-Acl -LiteralPath $exePath -ErrorAction SilentlyContinue
+            if ($null -ne $fAcl) {
+                $fEv = Evaluate-RawSecurityDescriptor -Sddl $fAcl.Sddl -TargetMask 0x500C0002
+                if ($fEv.LowPriv -or $fEv.AppContainer) { return $true }
+            }
+            return $false
+        }
+        # File does not exist: walk up to closest existing ancestor directory
+        $parentDir = Split-Path -Parent $exePath
+        $missingLevels = 0
+        $curDir = $parentDir
+        while (-not [string]::IsNullOrWhiteSpace($curDir) -and -not [System.IO.Directory]::Exists($curDir)) {
+            $missingLevels++
+            $nextDir = Split-Path -Parent $curDir
+            if ($nextDir -eq $curDir) { break }
+            $curDir = $nextDir
+        }
+        if (-not [string]::IsNullOrWhiteSpace($curDir) -and [System.IO.Directory]::Exists($curDir)) {
+            $dAcl = Get-Acl -LiteralPath $curDir -ErrorAction SilentlyContinue
+            if ($null -ne $dAcl) {
+                # If immediate parent exists ($missingLevels == 0), need FILE_ADD_FILE (0x2); if intermediate folder missing, need FILE_ADD_SUBDIRECTORY (0x4)
+                $reqMask = if ($missingLevels -eq 0) { 0x500C0002 } else { 0x500C0004 }
+                $dEv = Evaluate-RawSecurityDescriptor -Sddl $dAcl.Sddl -TargetMask $reqMask
+                if ($dEv.LowPriv -or $dEv.AppContainer) { return $true }
+            }
+        }
+    } catch {}
+    return $false
+}
+
 $taskTreeSubPath  = "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree"
 $taskTasksSubPath = "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks"
 
@@ -968,16 +1023,27 @@ while ($taskStack.Count -gt 0) {
                 }
             } catch {}
 
-            # Inspect XML on disk (Read-Only) if accessible to check UserId / RunLevel / Actions / $(Arg0)
+            # Inspect XML on disk (Read-Only) if accessible to check UserId / GroupId / Actions / $(Arg0)
             $xmlFile = Join-Path "$env:SystemRoot\System32\Tasks" $relTaskPath.TrimStart('\')
             $runsAsPriv = $false
+            $taskPrincipal = "User"
+            $taskIntegrity = "Medium"
             $hasUserArgs = $false
             $actionCmd = ""
             if ([System.IO.File]::Exists($xmlFile)) {
                 try {
                     $xmlText = [System.IO.File]::ReadAllText($xmlFile)
-                    if ($xmlText -match '(?i)<UserId>(S-1-5-18|S-1-5-19|S-1-5-20|SYSTEM|LOCAL SERVICE|NETWORK SERVICE)</UserId>' -or $xmlText -match '(?i)<RunLevel>HighestAvailable</RunLevel>') {
+                    # FP-2 & FP-3 Fix: Require an explicit privileged <UserId> (or Administrators <GroupId> S-1-5-32-544).
+                    # Never treat <RunLevel>HighestAvailable</RunLevel> with a standard user <GroupId> (S-1-5-32-545 Users / S-1-5-4 Interactive) as privileged!
+                    if ($xmlText -match '(?i)<UserId>(S-1-5-18|S-1-5-19|S-1-5-20|SYSTEM|NT AUTHORITY\\SYSTEM|LOCAL SERVICE|NT AUTHORITY\\LocalService|NETWORK SERVICE|NT AUTHORITY\\NetworkService)</UserId>') {
                         $runsAsPriv = $true
+                        $rawUid = $matches[1].Trim()
+                        $taskPrincipal = if ($rawUid -match '(?i)19|LOCAL SERVICE') { "LocalService" } elseif ($rawUid -match '(?i)20|NETWORK SERVICE') { "NetworkService" } else { "System" }
+                        $taskIntegrity = "System"
+                    } elseif ($xmlText -match '(?i)<GroupId>(S-1-5-32-544|Administrators|BUILTIN\\Administrators)</GroupId>') {
+                        $runsAsPriv = $true
+                        $taskPrincipal = "Administrators"
+                        $taskIntegrity = "High"
                     }
                     if ($xmlText -match '(?i)<Command>([^<]+)</Command>') {
                         $actionCmd = $matches[1].Trim()
@@ -1002,35 +1068,43 @@ while ($taskStack.Count -gt 0) {
                 } catch {}
             }
 
+            # FP-4 Fix: The Task Scheduler service enforces an internal block against non-admin task modification
+            # (ITaskFolder::RegisterTaskDefinition) under \Microsoft\Windows\**, even when TaskCache\Tree SD has write bits.
+            $isProtectedWinTaskTree = ($relTaskPath -match '(?i)^\\?Microsoft\\Windows\\')
+            $effWriteLow = if ($isProtectedWinTaskTree) { $false } else { $writeEval.LowPriv }
+            $effWriteAC  = if ($isProtectedWinTaskTree) { $false } else { $writeEval.AppContainer }
+
             $taskRec = [PSCustomObject]@{
                 TaskPath          = $taskUri
                 TaskId            = $taskId
                 RunsAsPrivileged  = $runsAsPriv
+                Principal         = $taskPrincipal
                 ActionCommand     = $actionCmd
                 AcceptsUserArgs   = $hasUserArgs
-                WritableLow       = $writeEval.LowPriv
-                WritableFrom      = $writeEval.WritableFrom
+                WritableLow       = $effWriteLow
+                WritableFrom      = if ($effWriteLow) { "LowPriv" } elseif ($effWriteAC) { "AppContainer" } else { $writeEval.WritableFrom }
                 ExecutableLow     = $execEval.LowPriv
                 ExecutableFrom    = $execEval.WritableFrom
                 Sddl              = $writeEval.Sddl
             }
             $tasksAudit[$taskUri.ToLowerInvariant()] = $taskRec
 
-            if ($runsAsPriv -and ($writeEval.LowPriv -or $writeEval.AppContainer -or (($execEval.LowPriv -or $execEval.AppContainer) -and ($hasUserArgs -or ($actionCmd -ne "" -and $actionCmd -notmatch '(?i)^(%windir%|%systemroot%|c:\\windows\\system32)'))))) {
-                $persp = if ($writeEval.LowPriv -or $writeEval.AppContainer) { $writeEval.WritableFrom } else { $execEval.WritableFrom }
+            $isControllableCmd = Test-TaskActionBinaryControllableLowPriv -ActionCommand $actionCmd
+            if ($runsAsPriv -and ($effWriteLow -or $effWriteAC -or (($execEval.LowPriv -or $execEval.AppContainer) -and ($hasUserArgs -or $isControllableCmd)))) {
+                $persp = if ($effWriteLow -or $effWriteAC) { $writeEval.WritableFrom } else { $execEval.WritableFrom }
                 $directLeads.Add([PSCustomObject]@{
-                    Severity           = if ($writeEval.LowPriv -or $hasUserArgs) { "Critical" } else { "High" }
+                    Severity           = if ($effWriteLow -or $isControllableCmd) { "Critical" } else { "High" }
                     Type               = "Privileged Scheduled Task On-Demand Trigger / Modification Surface"
                     ExploitPrimitive   = "ScheduledTask_OnDemand_Run"
                     EscalationCategory = if ($persp -eq "AppContainer") { "Sandbox_Escape" } else { "LPE" }
                     ResearchPromptId   = if ($persp -eq "AppContainer") { "sandbox_escape" } else { "lpe" }
-                    Path               = "C:\Windows\System32\Tasks$relTaskPath"
+                    Path               = "$env:SystemRoot\System32\Tasks$relTaskPath"
                     Processes          = "svchost.exe (Schedule)"
                     Operations         = "TaskCache_SD_Audit"
-                    DetailedReason     = "Privileged scheduled task '$taskUri' (Command: '$actionCmd', AcceptsUserArgs=$hasUserArgs) has a TaskCache\Tree Security Descriptor granting $(if ($writeEval.LowPriv) { 'WRITE / MODIFY' } else { 'ON-DEMAND EXECUTE' }) rights to '$persp' (SDDL: $($writeEval.Sddl))."
-                    EffectivePrincipal = "System"
-                    Integrity          = "System"
-                    HighestIntegrity   = "System"
+                    DetailedReason     = "Privileged scheduled task '$taskUri' (Principal: '$taskPrincipal', Command: '$actionCmd', AcceptsUserArgs=$hasUserArgs) grants $(if ($effWriteLow) { 'WRITE / MODIFY (outside protected \Microsoft\Windows\ tree)' } elseif ($isControllableCmd) { 'ON-DEMAND EXECUTE of a user-writable/creatable binary path' } else { 'ON-DEMAND EXECUTE with user-supplied $(ArgN) parameters' }) to '$persp' (SDDL: $($writeEval.Sddl))."
+                    EffectivePrincipal = $taskPrincipal
+                    Integrity          = $taskIntegrity
+                    HighestIntegrity   = $taskIntegrity
                     WritableByLowPriv  = ($persp -eq "LowPriv")
                     WritableByAppContainer = ($persp -eq "AppContainer")
                     WritableByMediumILAdmin = $true
@@ -1065,7 +1139,20 @@ if ($tasksAudit.Count -eq 0) {
                 foreach ($taskItem in $curFolder.GetTasks(1)) {
                     $relTaskPath = [string]$taskItem.Path
                     $xmlText     = [string]$taskItem.Xml
-                    $runsAsPriv  = ($xmlText -match '(?i)<UserId>(S-1-5-18|S-1-5-19|S-1-5-20|SYSTEM|LOCAL SERVICE|NETWORK SERVICE)</UserId>' -or $xmlText -match '(?i)<RunLevel>HighestAvailable</RunLevel>')
+                    $runsAsPriv  = $false
+                    $taskPrincipal = "User"
+                    $taskIntegrity = "Medium"
+                    # FP-2 & FP-3 Fix: Require an explicit privileged <UserId> (or Administrators <GroupId>)
+                    if ($xmlText -match '(?i)<UserId>(S-1-5-18|S-1-5-19|S-1-5-20|SYSTEM|NT AUTHORITY\\SYSTEM|LOCAL SERVICE|NT AUTHORITY\\LocalService|NETWORK SERVICE|NT AUTHORITY\\NetworkService)</UserId>') {
+                        $runsAsPriv = $true
+                        $rawUid = $matches[1].Trim()
+                        $taskPrincipal = if ($rawUid -match '(?i)19|LOCAL SERVICE') { "LocalService" } elseif ($rawUid -match '(?i)20|NETWORK SERVICE') { "NetworkService" } else { "System" }
+                        $taskIntegrity = "System"
+                    } elseif ($xmlText -match '(?i)<GroupId>(S-1-5-32-544|Administrators|BUILTIN\\Administrators)</GroupId>') {
+                        $runsAsPriv = $true
+                        $taskPrincipal = "Administrators"
+                        $taskIntegrity = "High"
+                    }
                     $actionCmd   = if ($xmlText -match '(?i)<Command>([^<]+)</Command>') { $matches[1].Trim() } else { "" }
                     if ([string]::IsNullOrWhiteSpace($actionCmd) -and $xmlText -match '(?i)<ClassId>(\{[0-9a-fA-F-]+\})</ClassId>') {
                         $comClsid = $matches[1].Trim()
@@ -1096,11 +1183,16 @@ if ($tasksAudit.Count -eq 0) {
                         $writeLow = $wEv.LowPriv; $writeFrom = $wEv.WritableFrom
                         $execLow  = $eEv.LowPriv; $execFrom  = $eEv.WritableFrom
                     }
+                    # FP-4 Fix: Suppress modification claim for protected \Microsoft\Windows\** tree
+                    if ($relTaskPath -match '(?i)^\\?Microsoft\\Windows\\') {
+                        $writeLow = $false
+                    }
 
                     $taskRec = [PSCustomObject]@{
                         TaskPath         = $relTaskPath
                         TaskId           = ""
                         RunsAsPrivileged = $runsAsPriv
+                        Principal        = $taskPrincipal
                         ActionCommand    = $actionCmd
                         AcceptsUserArgs  = $hasUserArgs
                         WritableLow      = $writeLow
@@ -1111,20 +1203,21 @@ if ($tasksAudit.Count -eq 0) {
                     }
                     $tasksAudit[$relTaskPath.ToLowerInvariant()] = $taskRec
 
-                    if ($runsAsPriv -and ($writeLow -or ($execLow -and ($hasUserArgs -or ($actionCmd -ne "" -and $actionCmd -notmatch '(?i)^"?(%windir%|%systemroot%|c:\\windows\\system32|c:\\program files)'))))) {
+                    $isControllableCmd = Test-TaskActionBinaryControllableLowPriv -ActionCommand $actionCmd
+                    if ($runsAsPriv -and ($writeLow -or ($execLow -and ($hasUserArgs -or $isControllableCmd)))) {
                         $directLeads.Add([PSCustomObject]@{
-                            Severity           = if ($writeLow -or $hasUserArgs) { "Critical" } else { "High" }
+                            Severity           = if ($writeLow -or $isControllableCmd) { "Critical" } else { "High" }
                             Type               = "Privileged Scheduled Task On-Demand Trigger / Modification Surface"
                             ExploitPrimitive   = "ScheduledTask_OnDemand_Run"
                             EscalationCategory = "LPE"
                             ResearchPromptId   = "lpe"
-                            Path               = "C:\Windows\System32\Tasks$relTaskPath"
+                            Path               = "$env:SystemRoot\System32\Tasks$relTaskPath"
                             Processes          = "svchost.exe (Schedule)"
                             Operations         = "ScheduleService_COM_Audit"
-                            DetailedReason     = "Privileged scheduled task '$relTaskPath' (Command: '$actionCmd', AcceptsUserArgs=$hasUserArgs) is visible/executable by a standard user and $(if ($writeLow) { 'grants task modification rights' } elseif ($hasUserArgs) { 'accepts user-supplied $(ArgN) command-line parameters' } else { 'executes a non-standard binary path' })."
-                            EffectivePrincipal = "System"
-                            Integrity          = "System"
-                            HighestIntegrity   = "System"
+                            DetailedReason     = "Privileged scheduled task '$relTaskPath' (Principal: '$taskPrincipal', Command: '$actionCmd', AcceptsUserArgs=$hasUserArgs) is visible/executable by a standard user and $(if ($writeLow) { 'grants task modification rights outside \Microsoft\Windows\' } elseif ($isControllableCmd) { 'executes a user-writable/creatable binary path' } else { 'accepts user-supplied $(ArgN) command-line parameters' })."
+                            EffectivePrincipal = $taskPrincipal
+                            Integrity          = $taskIntegrity
+                            HighestIntegrity   = $taskIntegrity
                             WritableByLowPriv  = $true
                             WritableByAppContainer = $false
                             WritableByMediumILAdmin = $true
@@ -1146,6 +1239,7 @@ if (-not $Silent) { Write-Host "[*] Auditing DCOM AppID Security Descriptors & A
 
 # COM_RIGHTS_EXECUTE (1) | EXECUTE_LOCAL (2) | EXECUTE_REMOTE (4) | ACTIVATE_LOCAL (8) | ACTIVATE_REMOTE (16)
 $comLocalMask = 0x1 -bor 0x2 -bor 0x8 -bor 0x00040000 -bor 0x00080000 # Local Execute + Activate + WriteDac/Owner
+$comDaclWriteMask = 0x500C0000 # WRITE_DAC (0x40000) | WRITE_OWNER (0x80000) | GENERIC_WRITE | GENERIC_ALL
 $machineLaunchLowCeiling = -1
 $machineAccessLowCeiling = -1
 
@@ -1176,70 +1270,102 @@ if (Test-Path $appIdRoot) {
             $localSvc  = [string]$appKey.GetValue("LocalService", "")
             if ([string]::IsNullOrWhiteSpace($runAs) -and [string]::IsNullOrWhiteSpace($localSvc)) { continue }
 
-            $isPrivComTarget = ($runAs -match "(?i)Interactive User")
+            # FP-2 & FP-5 Fix: Distinguish SYSTEM/Service-backed DCOM targets from RunAs="Interactive User"
+            $isSystemBackedDcom = ($runAs -match "(?i)^(LocalSystem|NT AUTHORITY\\SYSTEM|NT AUTHORITY\\LocalService|NT AUTHORITY\\NetworkService)$")
+            $dcomPrincipal = "InteractiveUser"
+            $dcomIntegrity = "Medium"
             if (-not [string]::IsNullOrWhiteSpace($localSvc)) {
                 $svcKeyMatch = $servicesAudit[$localSvc.ToLowerInvariant()]
                 if ($null -ne $svcKeyMatch -and $svcKeyMatch.IsPrivileged) {
-                    $isPrivComTarget = $true
+                    $isSystemBackedDcom = $true
+                    $dcomPrincipal = if ($svcKeyMatch.ObjectName) { $svcKeyMatch.ObjectName } else { "System" }
+                    $dcomIntegrity = "System"
                 }
+            } elseif ($isSystemBackedDcom) {
+                $dcomPrincipal = $runAs
+                $dcomIntegrity = "System"
             }
-            if (-not $isPrivComTarget) { continue }
+            $isInteractiveUserDcom = ($runAs -match "(?i)^Interactive User$")
+            if ((-not $isSystemBackedDcom) -and (-not $isInteractiveUserDcom)) { continue }
 
             $launchBytes = $appKey.GetValue("LaunchPermission")
             $accessBytes = $appKey.GetValue("AccessPermission")
 
             $launchLow = $false; $launchAC = $false; $launchFrom = "None"; $launchSddl = ""
+            $launchDaclTamperLow = $false; $launchDaclTamperAC = $false
             if ($launchBytes -is [byte[]] -and $launchBytes.Length -ge 20) {
                 $lEval = Evaluate-RawSecurityDescriptor -RawBytes $launchBytes -TargetMask $comLocalMask -CeilingLowMask $machineLaunchLowCeiling
                 $launchLow  = $lEval.LowPriv
                 $launchAC   = $lEval.AppContainer
                 $launchFrom = $lEval.WritableFrom
                 $launchSddl = $lEval.Sddl
+
+                $lDaclEval = Evaluate-RawSecurityDescriptor -RawBytes $launchBytes -TargetMask $comDaclWriteMask
+                $launchDaclTamperLow = $lDaclEval.LowPriv
+                $launchDaclTamperAC  = $lDaclEval.AppContainer
             }
             $accessLow = $false; $accessAC = $false; $accessFrom = "None"
+            $accessDaclTamperLow = $false; $accessDaclTamperAC = $false
             if ($accessBytes -is [byte[]] -and $accessBytes.Length -ge 20) {
                 $aEval = Evaluate-RawSecurityDescriptor -RawBytes $accessBytes -TargetMask $comLocalMask -CeilingLowMask $machineAccessLowCeiling
                 $accessLow  = $aEval.LowPriv
                 $accessAC   = $aEval.AppContainer
                 $accessFrom = $aEval.WritableFrom
+
+                $aDaclEval = Evaluate-RawSecurityDescriptor -RawBytes $accessBytes -TargetMask $comDaclWriteMask
+                $accessDaclTamperLow = $aDaclEval.LowPriv
+                $accessDaclTamperAC  = $aDaclEval.AppContainer
             }
 
             if ($launchLow -or $launchAC -or $accessLow -or $accessAC) {
                 $effFrom = if ($launchLow -or $accessLow) { "LowPriv" } else { "AppContainer" }
                 $dcomRec = [PSCustomObject]@{
-                    AppID        = $appIdGuid
-                    Name         = $appName
-                    RunAs        = $runAs
-                    LocalService = $localSvc
-                    LaunchFrom   = $launchFrom
-                    AccessFrom   = $accessFrom
-                    WritableFrom = $effFrom
-                    Sddl         = $launchSddl
+                    AppID              = $appIdGuid
+                    Name               = $appName
+                    RunAs              = $runAs
+                    LocalService       = $localSvc
+                    EffectivePrincipal = $dcomPrincipal
+                    Integrity          = $dcomIntegrity
+                    LaunchFrom         = $launchFrom
+                    AccessFrom         = $accessFrom
+                    WritableFrom       = $effFrom
+                    Sddl               = $launchSddl
                 }
                 $dcomAudit.Add($dcomRec)
 
-                # Surface high-signal DCOM leads:
-                #   (a) LocalService running as SYSTEM/Privileged that is non-OS-core and grants LaunchPermission to LowPriv/AppContainer, OR
-                #   (b) RunAs="Interactive User" that grants LaunchPermission to AppContainer (S-1-15-2-*: AppContainer -> Medium-IL Sandbox Escape!)
-                $isCustomPrivSvcDcom = (-not [string]::IsNullOrWhiteSpace($localSvc)) -and ($localSvc -notmatch "(?i)^(wuauserv|bits|schedule|eventlog|plugplay|rpcss|dcomlaunch|winmgmt|trustedinstaller|profsvc|themes|sens| Audiosrv|AudioEndpointBuilder| BrokerInfrastructure|CoreMessagingRegistrar|CryptSvc|Dhcp|Dnscache|DPS|FontCache|gpsvc|iphlpsvc|KeyIso|LanmanServer|LanmanWorkstation|lfsvc|lmhosts|mpssvc|NcbService|netprofm|NlaSvc|nsi|PcaSvc|Power|PrintNotify|RmSvc|SamSs|SCardSvr|ScDeviceEnum|seclogon|ShellHWDetection|Spooler|SSDPSRV|StateRepository|StorSvc|SysMain|SystemEventsBroker|TabletInputService|TermService|TimeBrokerSvc|TokenBroker|TrkWks|UserManager|UsoSvc|VaultSvc|W32Time|Wcmsvc|WdiServiceHost|WdiSystemHost|WebClient|Wecsvc|WEPHOSTSVC|WerSvc|WinHttpAutoProxySvc|WinRM|WlanSvc|wlidsvc|WpnService|wscsvc|WSearch)$")
-                $isAppContainerInteractiveEscape = ($runAs -match "(?i)Interactive User") -and $launchAC
-                if (($launchLow -and $isCustomPrivSvcDcom) -or $isAppContainerInteractiveEscape) {
-                    $dcomFrom = if ($isAppContainerInteractiveEscape -and -not $launchLow) { "AppContainer" } else { $effFrom }
+                # FP-5 & FP-6 Fix:
+                # 1. MachineLaunchRestriction grants Everyone local activation by default, and a standard user (LowPriv)
+                #    lacks SeImpersonatePrivilege, so bare activation of a SYSTEM DCOM server is NOT a standalone LPE
+                #    unless the AppID registry key itself is modifiable by LowPriv/AppContainer (KEY_SET_VALUE / WRITE_DAC / WRITE_OWNER)
+                #    or is correlated with an actual file/registry sink in a trace.
+                # 2. RunAs="Interactive User" runs at the invoking user's own privilege (Medium IL) and is NEVER a LowPriv LPE.
+                $appKeyWriteLow = $false; $appKeyWriteAC = $false; $appKeySddl = ""
+                try {
+                    $akAcl = $appKey.GetAccessControl()
+                    if ($null -ne $akAcl) {
+                        $akEval = Evaluate-RawSecurityDescriptor -Sddl $akAcl.Sddl -TargetMask 0x500C0006
+                        $appKeyWriteLow = $akEval.LowPriv
+                        $appKeyWriteAC  = $akEval.AppContainer
+                        $appKeySddl     = $akAcl.Sddl
+                    }
+                } catch {}
+                if (($appKeyWriteLow -or $appKeyWriteAC) -and $isSystemBackedDcom) {
+                    $dcomFrom = if ($appKeyWriteLow) { "LowPriv" } else { "AppContainer" }
                     $directLeads.Add([PSCustomObject]@{
-                        Severity           = "High"
-                        Type               = "Privileged DCOM AppID Grants Local Activation to Non-Admin / Sandbox"
+                        Severity           = "Critical"
+                        Type               = "Privileged DCOM AppID Registry Key Grants Write / DACL Takeover"
                         ExploitPrimitive   = "DCOM_Privileged_Activation"
                         EscalationCategory = if ($dcomFrom -eq "AppContainer") { "Sandbox_Escape" } else { "LPE" }
                         ResearchPromptId   = if ($dcomFrom -eq "AppContainer") { "sandbox_escape" } else { "lpe" }
                         Path               = "HKLM\SOFTWARE\Classes\AppID\$appIdGuid"
                         Processes          = if ($localSvc) { "svchost.exe ($localSvc)" } else { "dllhost.exe ($appName)" }
-                        Operations         = "DCOM_LaunchPermission_Audit"
-                        DetailedReason     = "DCOM AppID '$appIdGuid' ('$appName', RunAs='$runAs', LocalService='$localSvc') has an explicit LaunchPermission Security Descriptor granting local activation/execution to '$dcomFrom' (SDDL: $launchSddl). Audit exposed COM interfaces on this class for file/process/marshaling sinks."
-                        EffectivePrincipal = "System"
-                        Integrity          = "System"
-                        HighestIntegrity   = "System"
+                        Operations         = "DCOM_AppID_Key_DACL_Audit"
+                        DetailedReason     = "DCOM AppID '$appIdGuid' ('$appName', Principal='$dcomPrincipal', LocalService='$localSvc') has an AppID registry key DACL granting KEY_SET_VALUE, WRITE_DAC, or WRITE_OWNER to '$dcomFrom' (SDDL: $appKeySddl)."
+                        EffectivePrincipal = $dcomPrincipal
+                        Integrity          = $dcomIntegrity
+                        HighestIntegrity   = $dcomIntegrity
                         WritableByLowPriv  = ($dcomFrom -eq "LowPriv")
-                        WritableByAppContainer = ($dcomFrom -eq "AppContainer" -or $launchAC)
+                        WritableByAppContainer = ($dcomFrom -eq "AppContainer")
                         WritableByMediumILAdmin = $true
                         WritableByHighILAdmin = $true
                         WritableFrom       = $dcomFrom

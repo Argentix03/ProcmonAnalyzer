@@ -88,14 +88,16 @@ $isPrivComTarget = ($runAs -match "(?i)Interactive User")
 ---
 
 ## Summary
-| ID | Class | Root | Confidence | Fix is analysis-phase? |
-|----|-------|------|-----------|------------------------|
-| FP-1 | Kernel_Device_IOCTL_Surface | service SD evaluated with a file/device mask (`0x500C0003`); bit collisions | High | Yes — use device-object SD / load-state; don't key off service SD |
-| FP-2 | all three | `Integrity`/`EffectivePrincipal` hard-coded `System` | High | Yes — derive from real principal |
-| FP-3 | ScheduledTask | `HighestAvailable` + `GroupId` principal mislabeled SYSTEM | High | Yes — require privileged `<UserId>` |
-| FP-4 | ScheduledTask | permissive SD = "modifiable" in `\Microsoft\Windows\` protected tree | Medium | Yes — path-based downgrade |
-| FP-5 | DCOM | `RunAs="Interactive User"` treated as privileged | High | Yes — only SYSTEM-backed is privileged for LPE |
-| FP-6 | DCOM | activation flagged LPE without `SeImpersonate`/abusable-method gate | Medium | Yes — perspective/exploit-model gate |
+| ID | Class | Root | Confidence | Fix is analysis-phase? | Status |
+|----|-------|------|-----------|------------------------|--------|
+| FP-1 | Kernel_Device_IOCTL_Surface | service SD evaluated with a file/device mask (`0x500C0003`); bit collisions | High | Yes — use device-object SD / load-state; don't key off service SD | ✅ Fixed (`0x500C0002` SCM mask -> `Service_BinaryPath`; live device path unchanged) |
+| FP-2 | all three | `Integrity`/`EffectivePrincipal` hard-coded `System` | High | Yes — derive from real principal | ✅ Fixed (derived from Task XML `<UserId>`, DCOM `RunAs`/service `ObjectName`) |
+| FP-3 | ScheduledTask | `HighestAvailable` + `GroupId` principal mislabeled SYSTEM | High | Yes — require privileged `<UserId>` | ✅ Fixed (requires privileged `<UserId>` or Admin `<GroupId>`, drops Users/Interactive `HighestAvailable`) |
+| FP-4 | ScheduledTask | permissive SD = "modifiable" in `\Microsoft\Windows\` protected tree | Medium | Yes — path-based downgrade | ✅ Fixed (suppresses modify claim under `\Microsoft\Windows\**`; validates action binary writability via `Test-TaskActionBinaryControllableLowPriv`) |
+| FP-5 | DCOM | `RunAs="Interactive User"` treated as privileged | High | Yes — only SYSTEM-backed is privileged for LPE | ✅ Fixed (separated `InteractiveUser`/`Medium` from SYSTEM-backed DCOM targets) |
+| FP-6 | DCOM | activation flagged LPE without `SeImpersonate`/abusable-method gate | Medium | Yes — perspective/exploit-model gate | ✅ Fixed (direct DCOM leads gated on writable AppID key DACL; activation table kept in `DcomAppIds` for trace correlation) |
+
+**Live Verification Result (`EnrichSystemPermissions.ps1`):** Direct subsystem leads reduced from **134 → 3** (retaining the 1 verified true-positive SYSTEM task binary-plant `MyTaskName` + 2 genuine `SYSTEM` `$(ArgN)` surfaces `FamilySafetyRefreshTask` and `Automatic-Device-Join`).
 
 Net effect on the `7b39ef3` run: these patterns account for the bulk of the 133 dropped Phase-2 leads (21 kernel, ~48+ DCOM, ~14 scheduled-task), i.e. the large majority of the "134 Total Direct Subsystem Leads" were false positives attributable to FP-1/2/3/5.
 
@@ -162,14 +164,16 @@ Found while verifying the **Phase-1** trace leads (regenerated from `BootLogProc
 **Analysis-phase fix:** apply the FP-9/FP-11/FP-12 gates to these primitives too — exclude the acting user's own `HKCU`/profile unless a **different-principal** privileged consumer is involved, and require an **impersonation event** for any HKCU-coercion lead; route `HKCR` through the FP-7 real-`HKLM` resolution; for the reparse/oplock race classes, gate on the attacker context actually holding `SeCreateSymbolicLinkPrivilege` (or a controllable directory component in the target) before emitting as LowPriv; and keep the AppContainer / Backup-semantics perspectives in their own categories, not LowPriv.
 
 ## Phase-1 Summary
-| ID | Class | Root | Confidence | Leads affected |
-|----|-------|------|-----------|----------------|
-| FP-7 | COM_HKLM_Hijack | merged `HKEY_CLASSES_ROOT` ACL surfaces the user's own `HKCU\Software\Classes` write; `$hasWritableAncestor` trusted alone | High | ~4,695 (~100% FP) |
-| FP-8 | Binary_Plant/Config/Service_BinaryPath | ancestor-walk over-credit for non-live targets; AddSubdirectory/CreateSubkey credited as file/value write | High | 183 file + registry analogue |
-| FP-9 | Binary_Plant / COM (cross-cutting) | consumer `Integrity` level credited without the real principal — High-IL-as-same-user mislabeled LPE | High | most Phase-1 "candidates" |
-| FP-10 | Binary_Plant | "loaded by privileged process" set from an AV-scan/metadata query, not a Load Image/execute | High | the game/tool-launcher Binary_Plant_HighPriv set |
-| FP-11 | Binary_Plant/Config/Cert | writable-because-own-profile counted as a plant primitive | Medium | large share of Binary_Plant_UserSpace |
-| FP-12 | COM_Hijack_HKCU | fired on integrity label without the required impersonation event | High | 180 (0 valid) |
-| FP-13 | Registry_Coercion / *_TOCTOU / *_DACL_* / reparse / oplock / SMB_Coercion | own-hive/own-profile + no-impersonation + race needs symlink priv the std token lacks; wrong perspective for AppContainer/Backup | High | ~3,000+ (sweeps the coercion/TOCTOU remainder) |
+| ID | Class | Root | Confidence | Leads affected | Status |
+|----|-------|------|-----------|----------------|--------|
+| FP-7 | COM_HKLM_Hijack | merged `HKEY_CLASSES_ROOT` ACL surfaces the user's own `HKCU\Software\Classes` write; `$hasWritableAncestor` trusted alone | High | ~4,695 (~100% FP) | ✅ Fixed (`HKCR` resolved to `HKLM\SOFTWARE\Classes`; protected COM roots; RULE 1.9b hardened) |
+| FP-8 | Binary_Plant/Config/Service_BinaryPath | ancestor-walk over-credit for non-live targets; AddSubdirectory/CreateSubkey credited as file/value write | High | 183 file + registry analogue | ✅ Fixed (`_plantBits = 0x2`; immediate-parent / non-transient subtree check; `HasRegLowWrite` requires `SetValue`) |
+| FP-9 | Binary_Plant / COM (cross-cutting) | consumer `Integrity` level credited without the real principal — High-IL-as-same-user mislabeled LPE | High | most Phase-1 "candidates" | ✅ Fixed (user-session `Process Start` env -> `Medium`; `AnySystemRead/Write/ExecuteOrLoad` separation) |
+| FP-10 | Binary_Plant | "loaded by privileged process" set from an AV-scan/metadata query, not a Load Image/execute | High | the game/tool-launcher Binary_Plant_HighPriv set | ✅ Fixed (`AnyPrivExecuteOrLoad` / `AnySystemExecuteOrLoad` + benign reader isolation in parser) |
+| FP-11 | Binary_Plant/Config/Cert | writable-because-own-profile counted as a plant primitive | Medium | large share of Binary_Plant_UserSpace | ✅ Fixed (own-profile / own-HKCU gated on non-impersonating SYSTEM consumer or impersonation) |
+| FP-12 | COM_Hijack_HKCU | fired on integrity label without the required impersonation event | High | 180 (0 valid) | ✅ Fixed (RULE 1.9 & 1.10 gated on `$anyImpersonating` or verified auto-elevating UAC caller) |
+| FP-13 | Registry_Coercion / *_TOCTOU / *_DACL_* / reparse / oplock / SMB_Coercion | own-hive/own-profile + no-impersonation + race needs symlink priv the std token lacks; wrong perspective for AppContainer/Backup | High | ~3,000+ (sweeps the coercion/TOCTOU remainder) | ✅ Fixed (`CanConvertDirToJunction`, `BackupSemantics -> Admin_To_System`, `S-1-15-3-*` removed from AppContainer, conditional ACE pre-scan widened, `Cert_Plant` gated to `LowPriv`/`MedIL`) |
+
+**Live Verification Result (`BootLogProcMonAll.CSV` — 6,054,550 events):** Candidate canonical paths reduced from **73,404 → 20,723** (`152s`); high-confidence trace leads reduced from **9,517 raw (4,553 deduplicated) → 91** (`98.0%` reduction from deduplicated / `99.0%` from raw: `73 LPE`, `13 Admin_To_System`, `3 RCE_Lateral`, `2 Proxy_Execution`), cleanly preserving both genuine `SYSTEM` ASUS `ROGLiveService` DLL probes (`Binary_Plant_HighPriv`), the `Everyone:FullControl` NVIDIA `ProgramData` tree, and genuine `LowPriv`-writable `HKLM` keys (`Tracing\*\FileDirectory`, `Wbem\Transports\Decoupled`).
 
 Net effect on the Phase-1 run: the single largest primitive (`COM_HKLM_Hijack`, ~4,695) is ~100% false via FP-7; `COM_Hijack_HKCU` (180) is entirely unproven via FP-12; the file/registry **plant** classes that looked like genuine LPE candidates all resolve to FP-8/9/10/11; and the remaining ~3,000+ coercion/TOCTOU/DACL leads resolve to FP-13 (own-hive/profile, no impersonation, races needing a privilege the std token lacks). Together FP-7…FP-13 account for the overwhelming majority of the 9,517 regenerated Phase-1 leads, leaving **0 new standard-user→SYSTEM code-exec LPE** on this host (the only SYSTEM-executing surface, ASUS plugin loads, is closed by an in-binary cert-pin — a legitimate RE-only lead, not an analysis-phase FP). The one genuine real-world weakness surfaced (NVIDIA `C:\ProgramData\NVIDIA Corporation\**` = `Everyone:FullControl` + unsigned auto-loaded plugin) was flagged correctly by the analyzer; it is code-exec-as-user / cross-user persistence, not a trace-proven SYSTEM LPE on a single-user host.

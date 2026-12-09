@@ -234,6 +234,12 @@ namespace Win32DeviceMap {
             "ShellExperienceHost.exe", "RuntimeBroker.exe", "ApplicationFrameHost.exe",
             "backgroundTaskHost.exe", "TextInputHost.exe", "smartscreen.exe", "mobsync.exe"
         };
+        static readonly HashSet<string> BenignReaderProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "MsMpEng.exe", "MpDefenderCoreService.exe", "MsSense.exe", "SenseCnCProxy.exe",
+            "SearchProtocolHost.exe", "SearchIndexer.exe", "SearchFilterHost.exe",
+            "MpUxAgent.exe", "HealthService.exe", "SgrmBroker.exe", "WdFilter",
+            "AppHostRegistrationVerifier.exe", "CompatTelRunner.exe", "csrss.exe"
+        };
         static readonly Regex RxParentPid = new Regex(@"Parent\s*PID:\s*(\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly HashSet<string> WriteOps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "WriteFile", "SetDispositionInformationFile", "SetRenameInformationFile",
@@ -504,9 +510,13 @@ namespace Win32DeviceMap {
                                 if (!string.IsNullOrEmpty(ppid) && pidIntMap.TryGetValue(ppid, out parentInt) && (parentInt == "System" || parentInt == "High")) {
                                     if (UserSessionDropProcs.Contains(procName) ||
                                         detStr.IndexOf("UnistackSvcGroup", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                        detStr.IndexOf("-Embedding", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                        detStr.IndexOf("-Embedding", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                        detStr.IndexOf(@"Users\", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                        // FP-9 Fix: A child process whose environment block has USERPROFILE=C:\Users\<user>
+                                        // was spawned into the interactive user's session via CreateProcessAsUserW.
+                                        // In a 7-column CSV without an explicit Integrity column, do not stamp it High.
                                         pidIntMap[pidStr] = "Medium";
-                                    } else if (parentInt == "System" && detStr.IndexOf(@"Users\", StringComparison.OrdinalIgnoreCase) < 0) {
+                                    } else if (parentInt == "System") {
                                         pidIntMap[pidStr] = "System";
                                     } else {
                                         pidIntMap[pidStr] = "High";
@@ -682,6 +692,10 @@ namespace Win32DeviceMap {
                         rec["AnyRead"] = false;
                         rec["AnyPrivWrite"] = false;
                         rec["AnyPrivRead"] = false;
+                        rec["AnySystemWrite"] = false;
+                        rec["AnySystemRead"] = false;
+                        rec["AnyPrivExecuteOrLoad"] = false;
+                        rec["AnySystemExecuteOrLoad"] = false;
                         rec["AnyImpersonating"] = false;
                         rec["AnyOpenReparsePoint"] = false;
                         rec["AllOpenReparsePoint"] = true;
@@ -708,34 +722,63 @@ namespace Win32DeviceMap {
                         summary.PathMap[canonical] = rec;
                     }
 
+                    bool isLoadOrExec = opStr.Equals("Load Image", StringComparison.OrdinalIgnoreCase) ||
+                                        opStr.Equals("Process Create", StringComparison.OrdinalIgnoreCase) ||
+                                        opStr.Equals("Process Start", StringComparison.OrdinalIgnoreCase);
+                    bool isBenignRead = BenignReaderProcs.Contains(procName) && opDir == "Read" && !isLoadOrExec;
+                    bool hadNonBenign = rec.ContainsKey("HasNonBenignConsumer") && (bool)rec["HasNonBenignConsumer"];
+                    if (!isBenignRead && !hadNonBenign) {
+                        rec["HasNonBenignConsumer"] = true;
+                        hadNonBenign = true;
+                        rec["HighestIntegrityRank"] = intRank;
+                        rec["HighestIntegrity"] = integStr;
+                        rec["BestScore"] = int.MinValue;
+                    }
+
                     ((HashSet<string>)rec["Processes"]).Add(procName);
                     ((HashSet<string>)rec["Operations"]).Add(opStr);
                     rec["EventCount"] = ((int)rec["EventCount"]) + 1;
 
-                    if (intRank > (int)rec["HighestIntegrityRank"]) {
+                    if ((!isBenignRead || !hadNonBenign) && intRank > (int)rec["HighestIntegrityRank"]) {
                         rec["HighestIntegrityRank"] = intRank;
                         rec["HighestIntegrity"] = integStr;
                     }
+                    bool isSysNonImp = (intRank >= 5) && (string.IsNullOrEmpty(impStr) || impStr.Equals("Unknown", StringComparison.OrdinalIgnoreCase));
                     if (opDir == "Write") rec["AnyWrite"] = true; else rec["AnyRead"] = true;
                     if (isPriv && opDir == "Write") rec["AnyPrivWrite"] = true;
-                    if (isPriv && opDir == "Read")  rec["AnyPrivRead"] = true;
+                    if (isPriv && opDir == "Read" && !isBenignRead)  rec["AnyPrivRead"] = true;
+                    if (isSysNonImp && opDir == "Write") rec["AnySystemWrite"] = true;
+                    if (isSysNonImp && opDir == "Read" && !isBenignRead)  rec["AnySystemRead"] = true;
+
+                    // FP-10 Fix: Track whether a privileged / SYSTEM process actually executed or loaded the binary
+                    // (Load Image, Process Create/Start, or a phantom NAME NOT FOUND / PATH NOT FOUND lookup on an executable extension).
+                    bool isPhantomExecProbe = !isBenignRead &&
+                                              (resStr.IndexOf("NAME NOT FOUND", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               resStr.IndexOf("PATH NOT FOUND", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                              (opStr.Equals("CreateFile", StringComparison.OrdinalIgnoreCase) || opStr.Equals("QueryOpen", StringComparison.OrdinalIgnoreCase));
+                    if (isPriv && (isLoadOrExec || isPhantomExecProbe)) {
+                        rec["AnyPrivExecuteOrLoad"] = true;
+                    }
+                    if (isSysNonImp && (isLoadOrExec || isPhantomExecProbe)) {
+                        rec["AnySystemExecuteOrLoad"] = true;
+                    }
                     if (!string.IsNullOrEmpty(impStr) && !impStr.Equals("Unknown", StringComparison.OrdinalIgnoreCase)) {
                         rec["AnyImpersonating"] = true;
                         ((HashSet<string>)rec["NamePrincipals"]).Add(impStr);
                     }
                     if (openRP) rec["AnyOpenReparsePoint"] = true;
-                    if (isFsPath && (opStr.Equals("CreateFile", StringComparison.OrdinalIgnoreCase) || opStr.Equals("QueryOpen", StringComparison.OrdinalIgnoreCase) || opStr.Equals("OpenFile", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrEmpty(detStr))) {
+                    if (isFsPath && (opStr.Equals("CreateFile", StringComparison.OrdinalIgnoreCase) || opStr.Equals("OpenFile", StringComparison.OrdinalIgnoreCase) || openRP)) {
                         rec["OpenEventCount"] = ((int)rec["OpenEventCount"]) + 1;
                         if (!openRP) rec["AllOpenReparsePoint"] = false;
                     }
                     if (openLink) rec["AnyOpenLink"] = true;
-                    if (isRegPath && (opStr.Equals("RegOpenKey", StringComparison.OrdinalIgnoreCase) || opStr.Equals("RegCreateKey", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrEmpty(detStr))) {
+                    if (isRegPath && (opStr.Equals("RegOpenKey", StringComparison.OrdinalIgnoreCase) || opStr.Equals("RegCreateKey", StringComparison.OrdinalIgnoreCase) || openLink)) {
                         rec["RegOpenEventCount"] = ((int)rec["RegOpenEventCount"]) + 1;
                         if (!openLink) rec["AllOpenLink"] = false;
                     }
                     if (isPagingIO) rec["AnyPagingIO"] = true;
 
-                    if (isPriv || !string.IsNullOrEmpty(impStr)) {
+                    if ((isPriv && !isBenignRead) || !string.IsNullOrEmpty(impStr)) {
                         if (opStr.Equals("SetDispositionInformationFile", StringComparison.OrdinalIgnoreCase) ||
                             opStr.Equals("SetDispositionInformationEx", StringComparison.OrdinalIgnoreCase) ||
                             opStr.Equals("RegDeleteKey", StringComparison.OrdinalIgnoreCase) ||
@@ -757,15 +800,11 @@ namespace Win32DeviceMap {
                         }
 
                         // Temporal sequence tracking for CheckThenUse_Reparse_TOCTOU & Signature_TOCTOU_Bypass
-                        if (isFsPath) {
+                        if (isFsPath && isSysNonImp) {
                             if ((bool)rec["SeenPrivReparseCheck"] && !openRP && (
                                 opStr.Equals("CreateFile", StringComparison.OrdinalIgnoreCase) ||
                                 opStr.Equals("OpenFile", StringComparison.OrdinalIgnoreCase) ||
-                                opStr.Equals("WriteFile", StringComparison.OrdinalIgnoreCase) ||
-                                opStr.Equals("Load Image", StringComparison.OrdinalIgnoreCase) ||
-                                opStr.Equals("SetDispositionInformationFile", StringComparison.OrdinalIgnoreCase) ||
-                                opStr.Equals("SetRenameInformationFile", StringComparison.OrdinalIgnoreCase) ||
-                                opStr.Equals("SetSecurityFile", StringComparison.OrdinalIgnoreCase))) {
+                                opStr.Equals("Load Image", StringComparison.OrdinalIgnoreCase))) {
                                 rec["HasReparseCheckThenUse"] = true;
                             }
                             if (openRP && (
@@ -812,7 +851,7 @@ namespace Win32DeviceMap {
                         ((HashSet<string>)rec["RegistryDataPaths"]).Add(regDataPath);
                     }
 
-                    if (score > (int)rec["BestScore"]) {
+                    if ((!isBenignRead || !hadNonBenign) && score > (int)rec["BestScore"]) {
                         var evt = new Hashtable(StringComparer.OrdinalIgnoreCase);
                         evt["Time"] = timeStr;
                         evt["Operation"] = opStr;
@@ -850,7 +889,6 @@ namespace Win32DeviceMap {
             if (sid == "S-1-1-0" || sid == "S-1-5-7" || sid == "S-1-5-11" || sid == "S-1-5-32-545" ||
                 sid == "S-1-5-4" || sid == "S-1-2-0"  || sid == "S-1-5-32-546" ||
                 sid == "S-1-15-2-1" || sid == "S-1-15-2-2") return true;
-            if (sid.StartsWith("S-1-15-3-", StringComparison.OrdinalIgnoreCase)) return true;
             if (!string.IsNullOrEmpty(userSid) && string.Equals(sid, userSid, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
@@ -868,6 +906,7 @@ namespace Win32DeviceMap {
             int allow = 0, deny = 0;
             try {
                 foreach (FileSystemAccessRule r in acl.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
+                    if ((r.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
                     string sid = r.IdentityReference.Value;
                     if (!IsLowOrUserSid(sid, userSid)) continue;
                     int bits = (int)r.FileSystemRights;
@@ -925,16 +964,26 @@ namespace Win32DeviceMap {
                         }
                     }
                 } else {
-                    string dir = imm;
-                    while (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) dir = Path.GetDirectoryName(dir);
-                    if (!string.IsNullOrEmpty(dir)) {
-                        int dMask = GetDirMaskCachedFast(dir, userSid, dirMaskCache);
-                        int needed = immExists ? addFileOrDacMask : addDirOrDacMask;
-                        if ((dMask & needed) != 0) return true;
+                    // FP-8 Fix: Require the target's immediate parent to currently exist and grant FILE_ADD_FILE (0x2),
+                    // OR for a non-transient deterministic path outside the user's own profile, require the closest
+                    // existing non-root ancestor to grant both FILE_ADD_SUBDIRECTORY (0x4) and FILE_ADD_FILE (0x2).
+                    if (immExists) {
+                        int dMask = GetDirMaskCachedFast(imm, userSid, dirMaskCache);
+                        if ((dMask & addFileOrDacMask) != 0) return true;
+                    } else if (!Regex.IsMatch(p, @"(?i)(\\Temp\\|\\TMP\\|\\INetCache\\|\\Cache\\|\\SquirrelTemp\\|\\app-\d+\.|\\\{?[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?\\)") &&
+                               !Regex.IsMatch(p, @"^(?i)[a-z]:\\Users\\(?!(Public|Default|Default User|All Users)\\)[^\\]+\\")) {
+                        string firstExisting = imm;
+                        while (!string.IsNullOrEmpty(firstExisting) && !Directory.Exists(firstExisting)) {
+                            firstExisting = Path.GetDirectoryName(firstExisting);
+                        }
+                        if (!string.IsNullOrEmpty(firstExisting) && !IsTopLevelProtectedRootFast(firstExisting)) {
+                            int feMask = GetDirMaskCachedFast(firstExisting, userSid, dirMaskCache);
+                            if ((feMask & (int)FileSystemRights.AppendData) != 0 && (feMask & addFileOrDacMask) != 0) return true;
+                        }
                     }
                 }
 
-                // Walk existing intermediate ancestor directories for replaceability / in-place reparse
+                // Walk existing intermediate ancestor directories for genuine replaceability
                 string anc = imm;
                 int ancDepth = 0;
                 while (!string.IsNullOrEmpty(anc) && ancDepth < 8) {
@@ -942,7 +991,6 @@ namespace Win32DeviceMap {
                     if (Directory.Exists(anc)) {
                         int aMask = GetDirMaskCachedFast(anc, userSid, dirMaskCache);
                         if ((aMask & dacMask) != 0) return true;
-                        if ((aMask & delChildMask) != 0 && (aMask & addFileOrDacMask) != 0) return true;
                         string ancParent = Path.GetDirectoryName(anc);
                         if (!string.IsNullOrEmpty(ancParent) && Directory.Exists(ancParent)) {
                             int apMask = GetDirMaskCachedFast(ancParent, userSid, dirMaskCache);
@@ -959,10 +1007,12 @@ namespace Win32DeviceMap {
         }
 
         static bool HasRegLowWrite(RegistrySecurity acl, string userSid) {
-            int mask = (int)(RegistryRights.SetValue | RegistryRights.CreateSubKey | RegistryRights.CreateLink | RegistryRights.ChangePermissions | RegistryRights.TakeOwnership);
+            // FP-8 Fix: Require SetValue (0x2), CreateLink, or WriteDac/WriteOwner — do not credit bare CreateSubKey (0x4) as value write
+            int mask = (int)(RegistryRights.SetValue | RegistryRights.CreateLink | RegistryRights.ChangePermissions | RegistryRights.TakeOwnership);
             bool allow = false, deny = false;
             try {
                 foreach (RegistryAccessRule r in acl.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
+                    if ((r.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
                     string sid = r.IdentityReference.Value;
                     if (!IsLowOrUserSid(sid, userSid)) continue;
                     if (((int)r.RegistryRights & mask) != 0) {
@@ -977,7 +1027,8 @@ namespace Win32DeviceMap {
         }
 
         static void PreFilterLargeTrace(Dictionary<string, Hashtable> pathMap, string userSid) {
-            int writeOrDacMask = (int)(FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+            // FP-8 Fix: Remove AppendData (0x4 = FILE_ADD_SUBDIRECTORY) from writeOrDacMask
+            int writeOrDacMask = (int)(FileSystemRights.WriteData | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
             int addFileOrDacMask = (int)(FileSystemRights.WriteData | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
             int addDirOrDacMask = (int)(FileSystemRights.AppendData | FileSystemRights.WriteData | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
             int delChildMask = (int)FileSystemRights.DeleteSubdirectoriesAndFiles;
@@ -1038,12 +1089,16 @@ namespace Win32DeviceMap {
                         int ls = sub.LastIndexOf('\\');
                         if (ls > 0) sub = sub.Substring(0, ls);
                     }
+                    // FP-7 Fix: Resolve HKCR to HKLM\SOFTWARE\Classes rather than the merged Registry.ClassesRoot view
+                    if (rootStr == "HKCR" || rootStr == "HKEY_CLASSES_ROOT") {
+                        rootStr = "HKLM";
+                        sub = string.IsNullOrEmpty(sub) ? @"SOFTWARE\Classes" : @"SOFTWARE\Classes\" + sub;
+                    }
                     string cacheKey = rootStr + "\\" + sub;
                     bool isRegLow = false;
                     if (!regLowCache.TryGetValue(cacheKey, out isRegLow)) {
                         RegistryKey root = null;
                         if (rootStr == "HKLM" || rootStr == "HKEY_LOCAL_MACHINE") root = Registry.LocalMachine;
-                        else if (rootStr == "HKCR" || rootStr == "HKEY_CLASSES_ROOT") root = Registry.ClassesRoot;
                         else if (rootStr == "HKU" || rootStr == "HKEY_USERS") root = Registry.Users;
                         else if (rootStr == "HKCC" || rootStr == "HKEY_CURRENT_CONFIG") root = Registry.CurrentConfig;
                         if (root != null) {
@@ -1055,6 +1110,15 @@ namespace Win32DeviceMap {
                                     probe.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase) ||
                                     probe.Equals(@"SOFTWARE\Microsoft", StringComparison.OrdinalIgnoreCase) ||
                                     probe.Equals(@"SOFTWARE\Classes", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\CLSID", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\Interface", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\TypeLib", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\AppID", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\Wow6432Node", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\Wow6432Node\CLSID", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\Wow6432Node\Interface", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\Wow6432Node\TypeLib", StringComparison.OrdinalIgnoreCase) ||
+                                    probe.Equals(@"SOFTWARE\Classes\Wow6432Node\AppID", StringComparison.OrdinalIgnoreCase) ||
                                     probe.Equals(@"SYSTEM\CurrentControlSet", StringComparison.OrdinalIgnoreCase)) {
                                     if (foundExisting) break;
                                 }
@@ -1391,12 +1455,12 @@ Write-Host "Starting safe permission tests (no destructive writes)..." -Foregrou
 # bits; FullControl ACEs already match through them because FullControl
 # sets every bit including those two.
 
-# Pure plant bits — what "you can plant a file/junction/symlink here" means.
-# NT generic access masks: filesystem WriteData|AppendData = 0x6, and registry
-# SetValue|CreateSubKey are encoded onto the same bit positions (also 0x6),
-# so the same mask works for both ACL families in Invoke-DaclEvaluation below.
-$script:_plantBits = [int]([System.Security.AccessControl.FileSystemRights]::WriteData) -bor `
-                     [int]([System.Security.AccessControl.FileSystemRights]::AppendData)
+# Pure plant bits (FP-8 Fix):
+# - Filesystem file write / directory FILE_ADD_FILE = 0x2 (WriteData)
+# - Registry value write KEY_SET_VALUE = 0x2 (SetValue)
+# Do NOT include 0x4 (AppendData = FILE_ADD_SUBDIRECTORY on directories / KEY_CREATE_SUB_KEY on registry keys)
+# in _plantBits, because 0x4 only permits creating a subdirectory/subkey, NOT writing a file or registry value.
+$script:_plantBits = [int]([System.Security.AccessControl.FileSystemRights]::WriteData)
 $script:_dacOwnerBits         = 0x00040000 -bor 0x00080000 # WRITE_DAC | WRITE_OWNER
 $script:_deleteBit            = 0x00010000                 # DELETE
 $script:_deleteChildBit       = 0x00000040                 # FILE_DELETE_CHILD
@@ -1479,7 +1543,14 @@ function Get-RegistryHiveAndSubkey {
     $hive = $null; $sub = ""; $rootName = ""
     if     ($p -match '^HKLM\\?(.*)$') { $hive = [Microsoft.Win32.Registry]::LocalMachine;    $sub = $matches[1]; $rootName = "HKLM" }
     elseif ($p -match '^HKCU\\?(.*)$') { $hive = [Microsoft.Win32.Registry]::CurrentUser;     $sub = $matches[1]; $rootName = "HKCU" }
-    elseif ($p -match '^HKCR\\?(.*)$') { $hive = [Microsoft.Win32.Registry]::ClassesRoot;     $sub = $matches[1]; $rootName = "HKCR" }
+    elseif ($p -match '^HKCR\\?(.*)$') {
+        # FP-7 Fix: Resolve HKCR to HKLM\SOFTWARE\Classes rather than the merged Registry.ClassesRoot view
+        # (which surfaces the user's own HKCU\Software\Classes write permissions as a machine-wide hijack).
+        $hive = [Microsoft.Win32.Registry]::LocalMachine
+        $rawSub = $matches[1]
+        $sub = if ([string]::IsNullOrEmpty($rawSub)) { "SOFTWARE\Classes" } else { "SOFTWARE\Classes\$rawSub" }
+        $rootName = "HKLM"
+    }
     elseif ($p -match '^HKU\\?(.*)$')  { $hive = [Microsoft.Win32.Registry]::Users;           $sub = $matches[1]; $rootName = "HKU" }
     elseif ($p -match '^HKCC\\?(.*)$') { $hive = [Microsoft.Win32.Registry]::CurrentConfig;   $sub = $matches[1]; $rootName = "HKCC" }
     elseif ($p -match '^HKPD\\?(.*)$') { $hive = [Microsoft.Win32.Registry]::PerformanceData; $sub = $matches[1]; $rootName = "HKPD" }
@@ -1584,10 +1655,12 @@ function Invoke-DaclEvaluation {
         try {
             $csd = New-Object System.Security.AccessControl.CommonSecurityDescriptor(
                 $IsContainer, $false, $sddl)
+            $anyRelevantMask = $effectiveWriteMask -bor $script:_deleteBit -bor $script:_deleteChildBit -bor 0x4 -bor $script:_regCreateLinkBit
             foreach ($ace in $csd.DiscretionaryAcl) {
                 if (-not ($ace -is [System.Security.AccessControl.CommonAce])) { continue }
+                if (($ace.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
                 $aceMask = [int]$ace.AccessMask
-                if (($aceMask -band $effectiveWriteMask) -eq 0) { continue }
+                if (($aceMask -band $anyRelevantMask) -eq 0) { continue }
                 $aceSid  = $ace.SecurityIdentifier.Value
                 $aceType = $ace.AceType
                 $isAllow = ($aceType -eq [System.Security.AccessControl.AceType]::AccessAllowed) `
@@ -1633,6 +1706,7 @@ function Invoke-DaclEvaluation {
     $serviceSids = New-Object System.Collections.Generic.HashSet[string]
 
     foreach ($rule in $rules) {
+        if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
         $sid = $rule.IdentityReference.Value
         if ($sid -eq 'S-1-3-0') { continue } # CREATOR OWNER
         if ($sid -eq 'S-1-3-4') { $hasOwnerRightsAce = $true }
@@ -1645,14 +1719,30 @@ function Invoke-DaclEvaluation {
         }
         $isDeny = ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny)
 
+        # Conditional-ACE handling — symmetric across Allow and Deny (must run BEFORE crediting auxiliary bits)
+        if (-not $isDeny -and $conditionalAllowSids.Contains($sid)) {
+            $Result.HasConditionalACE = $true
+            [void]$flaggedConditionalSids.Add($sid)
+            if (-not $unconditionalAllowSids.Contains($sid)) {
+                continue
+            }
+        }
+        if ($isDeny -and $conditionalDenySids.Contains($sid)) {
+            $Result.HasConditionalACE = $true
+            [void]$flaggedConditionalSids.Add($sid)
+            if (-not $unconditionalDenySids.Contains($sid)) {
+                continue
+            }
+        }
+
         # Track per-service SIDs (S-1-5-80-*) that hold modification rights
         if (-not $isDeny -and $sid -match '^S-1-5-80-' -and (($rights -band $effectiveWriteMask) -ne 0)) {
             [void]$serviceSids.Add($sid)
             continue
         }
 
-        # Track AppContainer SIDs (S-1-15-2-1, S-1-15-2-2, S-1-15-3-*)
-        if ((($script:_appContainerSids -contains $sid) -or ($sid -match '^S-1-15-3-')) -and (($rights -band $effectiveWriteMask) -ne 0)) {
+        # Track AppContainer SIDs (S-1-15-2-1, S-1-15-2-2 — exclude S-1-15-3-* internal service capability SIDs)
+        if (($script:_appContainerSids -contains $sid) -and (($rights -band $effectiveWriteMask) -ne 0)) {
             if ($isDeny) { $deniedAppContainer = $true }
             else {
                 $allowedAppContainer = $true
@@ -1711,22 +1801,6 @@ function Invoke-DaclEvaluation {
         }
 
         if (($rights -band $effectiveWriteMask) -eq 0) { continue }
-
-        # Conditional-ACE handling — symmetric across Allow and Deny (rev 3.2)
-        if (-not $isDeny -and $conditionalAllowSids.Contains($sid)) {
-            $Result.HasConditionalACE = $true
-            [void]$flaggedConditionalSids.Add($sid)
-            if (-not $unconditionalAllowSids.Contains($sid)) {
-                continue
-            }
-        }
-        if ($isDeny -and $conditionalDenySids.Contains($sid)) {
-            $Result.HasConditionalACE = $true
-            [void]$flaggedConditionalSids.Add($sid)
-            if (-not $unconditionalDenySids.Contains($sid)) {
-                continue
-            }
-        }
 
         if ($script:_lowPrivSids -contains $sid) {
             if ($isDeny) {
@@ -1821,6 +1895,7 @@ function Test-TopLevelProtectedRegistryKey {
     $s = $Subkey.Trim('\')
     if ($s -match '^(?i)(SOFTWARE|SYSTEM|SAM|SECURITY|HARDWARE)$') { return $true }
     if ($s -match '^(?i)(SOFTWARE\\Microsoft|SOFTWARE\\Classes|SOFTWARE\\Policies|SOFTWARE\\Wow6432Node|SOFTWARE\\Wow6432Node\\Microsoft|SOFTWARE\\Wow6432Node\\Classes|SYSTEM\\CurrentControlSet|SYSTEM\\ControlSet\d+|SYSTEM\\CurrentControlSet\\Services|SYSTEM\\ControlSet\d+\\Services)$') { return $true }
+    if ($s -match '^(?i)(SOFTWARE\\(Wow6432Node\\)?Classes\\)?(Wow6432Node\\)?(CLSID|Interface|TypeLib|AppID|Licenses|Component Categories|DirectShow|Media Type|MediaFoundation)$') { return $true }
     return $false
 }
 
@@ -2236,9 +2311,10 @@ function Get-PathWritability {
                 $r.CanWriteDacOrOwnerLow   = $false
             }
 
-            # When the target does not exist (AclSource = ancestor):
-            # - If its immediate parent directory exists, creating a file directly inside it requires FILE_ADD_FILE (0x2).
-            # - If intermediate directories are missing, creating the missing subdirectory requires FILE_ADD_SUBDIRECTORY (0x4).
+            # FP-8 Fix: When the target does not exist (AclSource = ancestor):
+            # - For a file plant, require its immediate parent directory to currently exist ($immExists)
+            #   and grant FILE_ADD_FILE (0x2). Do not credit a distant ancestor across a missing intermediate
+            #   directory as direct file writability.
             if ($r.AclSource -eq "ancestor") {
                 if ($immExists) {
                     if (-not ($r.CanCreateFilesLow -or $r.CanWriteDacOrOwnerLow)) {
@@ -2248,69 +2324,71 @@ function Get-PathWritability {
                         $r.WritableByMediumILAdmin = $false
                     }
                 } else {
-                    if (-not ($r.CanCreateDirsLow -or $r.CanWriteDacOrOwnerLow)) {
-                        $r.WritableByLowPriv = $false
-                    }
-                    if (-not ($r.CanCreateDirsMed -or $r.CanCreateDirsLow -or $r.CanWriteDacOrOwner)) {
-                        $r.WritableByMediumILAdmin = $false
-                    }
-                    if ($r.WritableByLowPriv -or $r.WritableByMediumILAdmin) {
+                    # Immediate parent does not exist: file cannot be planted directly unless the closest existing
+                    # non-root ancestor on a non-transient path grants BOTH CanCreateDirsLow (0x4) and CanCreateFilesLow (0x2).
+                    $r.WritableByLowPriv       = $false
+                    $r.WritableByMediumILAdmin = $false
+                    $isTransientDeadTree = ($TargetPath -match '(?i)(\\Temp\\|\\TMP\\|\\INetCache\\|\\Cache\\|\\SquirrelTemp\\|\\app-\d+\.|\\\{?[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?\\)')
+                    $isUserProfileTarget = ($TargetPath -match '^(?i)[a-z]:\\Users\\(?!(Public|Default|Default User|All Users)\\)[^\\]+\\')
+                    $isProtectedRootAnc  = (Test-TopLevelProtectedRoot -DirPath $aclTarget)
+                    if ((-not $isTransientDeadTree) -and (-not $isUserProfileTarget) -and (-not $isProtectedRootAnc) -and (($r.CanCreateDirsLow -and $r.CanCreateFilesLow) -or $r.CanWriteDacOrOwnerLow)) {
                         $baseClean = $aclTarget.TrimEnd('\')
                         $relTail = if ($TargetPath.Length -gt $baseClean.Length) { $TargetPath.Substring($baseClean.Length).TrimStart('\') } else { "" }
                         $firstSeg = ($relTail -split '\\')[0]
                         $firstMissingDir = if ($firstSeg) { "$baseClean\$firstSeg" } else { $aclTarget }
-                        $r.HasWritableAncestor  = $true
-                        $r.WritableAncestorPath = $firstMissingDir
+                        $r.HasWritableAncestor     = $true
+                        $r.WritableAncestorPath    = $firstMissingDir
+                        $r.WritableByLowPriv       = $true
+                        $r.WritableByMediumILAdmin = $true
+                        $r.AclSource               = "create-missing-subtree-in-ancestor"
                     }
                 }
             }
         }
 
-        # Ancestor-Chain & Parent Delete-Recreate Walk (rev 3.4, 100% read-only):
-        # 1. If the target is an existing file or directory that isn't directly writable, check if its
-        #    immediate parent directory allows creating the replacement AND either the target grants
-        #    DELETE (0x10000) or the parent grants FILE_DELETE_CHILD (0x40) or WRITE_DAC/Owner.
-        # 2. Walk existing intermediate ancestor directories (below top-level roots) to detect
-        #    whether an existing intermediate directory can be deleted/renamed and recreated (Method A)
-        #    or emptied in-place and converted into an NTFS junction via FSCTL_SET_REPARSE_POINT (Method B).
+        # Ancestor-Chain & Parent Delete-Recreate Walk (rev 3.4 / rev 4.0 FP-8 & FP-13 fixes, 100% read-only):
+        # 1. Only set CanDeleteOrReplace when the existing file/directory is NOT already directly writable
+        #    (so normal user-writable files with AclSource = exact-file are not mislabeled File_DeleteChild_Recreate).
+        # 2. Do NOT overwrite WritableByLowPriv on an existing non-writable file inside a restrictive directory
+        #    from a distant ancestor (stopping over-credit across restrictive intermediates).
+        # 3. Track CanConvertDirToJunction separately so reparse/oplock/coercion rules can verify that a
+        #    directory component is genuinely convertible to an NTFS mount point by a standard user.
+        $r.CanConvertDirToJunction = (-not $immExists) -and $r.HasWritableAncestor
         if ($immExists -and -not (Test-TopLevelProtectedRoot -DirPath $immediateParent)) {
             $parentEval = Get-DirectoryWritabilityCached -DirPath $immediateParent -UserContext $UserContext
             if ($treatAsExistingFile) {
-                if (($r.CanDeleteSelfLow -or $parentEval.CanDeleteChildLow -or $parentEval.CanWriteDacOrOwnerLow) -and ($parentEval.CanCreateFilesLow -or $parentEval.CanWriteDacOrOwnerLow)) {
-                    $r.CanDeleteOrReplace = $true
-                    if (-not $r.WritableByLowPriv) {
-                        $r.WritableByLowPriv       = $true
-                        $r.WritableByMediumILAdmin = $true
-                        $r.WritableByHighILAdmin   = $true
-                        $r.AclSource               = "parent-delete-recreate"
-                    }
+                if ((-not $r.WritableByLowPriv) -and ($r.CanDeleteSelfLow -or $parentEval.CanDeleteChildLow -or $parentEval.CanWriteDacOrOwnerLow) -and ($parentEval.CanCreateFilesLow -or $parentEval.CanWriteDacOrOwnerLow)) {
+                    $r.CanDeleteOrReplace      = $true
+                    $r.WritableByLowPriv       = $true
+                    $r.WritableByMediumILAdmin = $true
+                    $r.WritableByHighILAdmin   = $true
+                    $r.AclSource               = "parent-delete-recreate"
                     if ($parentEval.WritableByAppContainer -and ($r.IntegrityLabel -eq "Low")) {
                         $r.WritableByAppContainer = $true
                     }
-                } elseif (($r.CanDeleteSelf -or $parentEval.CanDeleteChild -or $parentEval.CanWriteDacOrOwner) -and ($parentEval.CanCreateFilesMed -or $parentEval.CanCreateFilesLow -or $parentEval.CanWriteDacOrOwner)) {
-                    $r.CanDeleteOrReplace = $true
-                    if (-not $r.WritableByMediumILAdmin) {
-                        $r.WritableByMediumILAdmin = $true
-                        $r.WritableByHighILAdmin   = $true
-                        $r.AclSource               = "parent-delete-recreate"
-                    }
+                } elseif ((-not $r.WritableByMediumILAdmin) -and ($r.CanDeleteSelf -or $parentEval.CanDeleteChild -or $parentEval.CanWriteDacOrOwner) -and ($parentEval.CanCreateFilesMed -or $parentEval.CanCreateFilesLow -or $parentEval.CanWriteDacOrOwner)) {
+                    $r.CanDeleteOrReplace      = $true
+                    $r.WritableByMediumILAdmin = $true
+                    $r.WritableByHighILAdmin   = $true
+                    $r.AclSource               = "parent-delete-recreate"
                 }
             } elseif ($treatAsExistingDir -and -not (Test-TopLevelProtectedRoot -DirPath $TargetPath)) {
                 if (($r.CanDeleteSelfLow -or $parentEval.CanDeleteChildLow -or $parentEval.CanWriteDacOrOwnerLow) -and ($parentEval.CanCreateDirsLow -or $parentEval.CanWriteDacOrOwnerLow)) {
-                    $r.CanDeleteOrReplace   = $true
-                    $r.HasWritableAncestor  = $true
-                    $r.WritableAncestorPath = $TargetPath
+                    $r.CanConvertDirToJunction = $true
+                    $r.HasWritableAncestor     = $true
+                    $r.WritableAncestorPath    = $TargetPath
                     if (-not $r.WritableByLowPriv) {
+                        $r.CanDeleteOrReplace      = $true
                         $r.WritableByLowPriv       = $true
                         $r.WritableByMediumILAdmin = $true
                         $r.WritableByHighILAdmin   = $true
                         $r.AclSource               = "dir-delete-recreate"
                     }
                 } elseif (($r.CanDeleteSelf -or $parentEval.CanDeleteChild -or $parentEval.CanWriteDacOrOwner) -and ($parentEval.CanCreateDirsMed -or $parentEval.CanCreateDirsLow -or $parentEval.CanWriteDacOrOwner)) {
-                    $r.CanDeleteOrReplace   = $true
                     $r.HasWritableAncestor  = $true
                     $r.WritableAncestorPath = $TargetPath
                     if (-not $r.WritableByMediumILAdmin) {
+                        $r.CanDeleteOrReplace      = $true
                         $r.WritableByMediumILAdmin = $true
                         $r.WritableByHighILAdmin   = $true
                         $r.AclSource               = "dir-delete-recreate"
@@ -2330,24 +2408,16 @@ function Get-PathWritability {
                     Get-DirectoryWritabilityCached -DirPath $ancParent -UserContext $UserContext
                 } else { $null }
 
-                $canMethodA = ($null -ne $ancParentEval) -and `
+                # A standard user can replace/convert an existing directory into a junction only if they hold
+                # DELETE/WRITE_DAC on the directory (or FILE_DELETE_CHILD on its parent) AND FILE_ADD_SUBDIRECTORY on its parent.
+                $canReplaceDirAsJunction = ($null -ne $ancParentEval) -and `
                               ($ancEval.CanDeleteSelfLow -or $ancEval.CanWriteDacOrOwnerLow -or $ancParentEval.CanDeleteChildLow -or $ancParentEval.CanWriteDacOrOwnerLow) -and `
                               ($ancParentEval.CanCreateDirsLow -or $ancParentEval.CanWriteDacOrOwnerLow)
-                $canMethodB = ($ancEval.CanDeleteChildLow -or $ancEval.CanWriteDacOrOwnerLow) -and `
-                              ($ancEval.CanCreateFilesLow -or $ancEval.CanWriteDacOrOwnerLow)
 
-                if ($canMethodA -or $canMethodB) {
-                    $r.HasWritableAncestor  = $true
-                    $r.WritableAncestorPath = $ancDir
-                    if (-not $r.WritableByLowPriv) {
-                        $r.WritableByLowPriv       = $true
-                        $r.WritableByMediumILAdmin = $true
-                        $r.WritableByHighILAdmin   = $true
-                        $r.AclSource               = "ancestor-dir-replaceable"
-                    }
-                    if ($ancEval.WritableByAppContainer) {
-                        $r.WritableByAppContainer = $true
-                    }
+                if ($canReplaceDirAsJunction) {
+                    $r.HasWritableAncestor     = $true
+                    $r.WritableAncestorPath    = $ancDir
+                    $r.CanConvertDirToJunction = $true
                     break
                 }
             }
@@ -2513,6 +2583,10 @@ foreach ($canonical in $canonicalPaths) {
         AnyRead                 = $rec.AnyRead
         AnyPrivWrite            = $rec.AnyPrivWrite
         AnyPrivRead             = $rec.AnyPrivRead
+        AnySystemWrite          = [bool]$rec.AnySystemWrite
+        AnySystemRead           = [bool]$rec.AnySystemRead
+        AnyPrivExecuteOrLoad    = [bool]$rec.AnyPrivExecuteOrLoad
+        AnySystemExecuteOrLoad  = [bool]$rec.AnySystemExecuteOrLoad
         AnyImpersonating        = $rec.AnyImpersonating
         AnyOpenReparsePoint     = $rec.AnyOpenReparsePoint
         AllOpenReparsePoint     = [bool]$allOpenRP
@@ -2551,6 +2625,7 @@ foreach ($canonical in $canonicalPaths) {
         CanDeleteSelf           = [bool]$writability.CanDeleteSelf
         CanDeleteChild          = [bool]$writability.CanDeleteChild
         CanDeleteOrReplace      = [bool]$writability.CanDeleteOrReplace
+        CanConvertDirToJunction = [bool]$writability.CanConvertDirToJunction
         HasWritableAncestor     = [bool]$writability.HasWritableAncestor
         WritableAncestorPath    = $writability.WritableAncestorPath
         CanCreateRegLink        = [bool]$writability.CanCreateRegLink
