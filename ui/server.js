@@ -575,6 +575,20 @@ const RESEARCH_PROMPTS = [
         file: 'AdminToSystemKernel_Research_Prompt.md',
         description: 'High-IL admin → SYSTEM token, and SYSTEM → kernel primitives. Service hijacks, IFEO/AeDebug, scheduled-task plant, BYOVD, kernel device IOCTL surfaces.',
         primitives: ['Service_BinaryPath', 'IFEO_Debugger', 'AeDebug', 'ScheduledTask_Plant', 'Kernel_Device_IOCTL_Surface']
+    },
+    {
+        id: 'device_read',
+        title: 'Read-Side Disclosure (Input Capture / Credentials / Device Reads)',
+        file: 'DeviceRead_Research_Prompt.md',
+        description: 'Read-side primitives: readable credential files/registry values, HID vendor-collection key-state mirrors, OS-exclusive HID invariant breaks, PROCESS_VM_READ cross-IL, console injection and shared sections. Escalates by credential reuse, not code execution.',
+        primitives: [
+            'CredentialFile_Readable', 'RegistrySecret_Readable',
+            'Hid_InputCapture_SharedTLC', 'Hid_InputCapture_SystemTLC',
+            'Hid_DeviceStateLeak', 'Hid_CommandChannel_Write',
+            'ConDrv_InputInjection', 'ConDrv_ConsoleRead',
+            'ProcessMemory_Read_CrossIL', 'Section_Read_CrossIL',
+            'DeviceDirectOpen_Bypass', 'Pipe_Client_Read'
+        ]
     }
 ];
 

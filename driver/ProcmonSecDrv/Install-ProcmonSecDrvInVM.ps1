@@ -53,12 +53,12 @@ if ($secureBootOn) {
 }
 
 # 2. Check / Enable bcdedit testsigning & HVCI
-$bcdOut = (& bcdedit.exe /enum `{current}` 2>&1) | Out-String
+$bcdOut = (& bcdedit.exe /enum '{current}' 2>&1) | Out-String
 $testSigningActive = ($bcdOut -match '(?i)testsigning\s+Yes')
 
 if ($EnableTestSigningAndConfigureVM -or (-not $testSigningActive)) {
     Write-Host "[*] Configuring Windows Boot Configuration for Test-Signed Research Driver..." -ForegroundColor Cyan
-    & bcdedit.exe /set `{current}` testsigning on | Out-Host
+    & bcdedit.exe /set '{current}' testsigning on | Out-Host
 
     if ($DisableHvci) {
         Write-Host "[*] Disabling HVCI (Hypervisor-Protected Code Integrity) for test-signed driver compatibility..." -ForegroundColor Cyan

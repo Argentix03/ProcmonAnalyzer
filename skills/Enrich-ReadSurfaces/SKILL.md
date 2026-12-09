@@ -20,6 +20,9 @@ The write-side pipeline answers *"can a low-priv user plant bytes here?"*. This 
 
 # 2. HID device surface probe (generic: any peripheral, no VID/PID literals)
 .\scripts\Probe-HidSurface.ps1 -OutputPath .\device_read_surfaces.json
+
+# 3. VM-only: capture reports and test input capture (refuses non-virtualised hosts)
+.\scripts\Test-HidInputCapture.ps1 -InstanceId "HID\VID_xxxx&PID_xxxx&MI_00&COL03\8&...&0&0002" -Correlate -AcknowledgeSnapshottedVM
 ```
 
 `Analyze-ExecutionLeads.ps1 -JsonFeed writable_paths.json` auto-detects `read_surfaces_audit.json` and `device_read_surfaces.json` next to the feed, or takes them explicitly via `-ReadSurfacePath`.

@@ -139,6 +139,7 @@ The script `scripts/Get-ResearchPromptForPrimitive.ps1` returns the right prompt
 | `URL_NTLM_Coerce`, `Theme_NTLM_Coerce`, `DesktopIni_Coerce`, `WebShell_Plant`, `LNK_Hijack`, `Cert_Plant` | `RCE_LateralMovement_Research_Prompt.md` |
 | `LOLBin_Proxy`, `AutoRun_Persistence` | `ProxyExecution_LOLBin_Research_Prompt.md` |
 | `Service_BinaryPath`, `IFEO_Debugger`, `AeDebug`, `ScheduledTask_Plant`, `Kernel_Device_IOCTL_Surface` | `AdminToSystemKernel_Research_Prompt.md` |
+| `CredentialFile_Readable`, `RegistrySecret_Readable`, `Hid_InputCapture_SharedTLC`, `Hid_InputCapture_SystemTLC`, `Hid_DeviceStateLeak`, `Hid_CommandChannel_Write`, `ConDrv_InputInjection`, `ConDrv_ConsoleRead`, `ProcessMemory_Read_CrossIL`, `Section_Read_CrossIL`, `DeviceDirectOpen_Bypass` | `DeviceRead_Research_Prompt.md` |
 | (anything else) | `LPE_Research_Prompt.md` (universal default) |
 
 ---

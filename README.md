@@ -21,7 +21,7 @@ It is built specifically to *not* miss good leads and *not* spam you with the we
 - **Best-event scoring** — a single SYSTEM `WriteFile` is no longer buried by 100 prior `QueryDirectory` reads on the same path.
 - **Effective-principal disclosure** — every lead states whose NTLMv2 hits the wire (user / `MACHINE$` / service account), per LPE prompt §6.
 - **20+ exploitation primitives** including (new in rev 2): COM hijack, env-var hijack (SilentCleanup), App Execution Alias squat, PowerShell profile sinks, Electron `app.asar` tamper, `desktop.ini`/`.url`/`.theme` NTLM coercion, IFEO/AeDebug/Service-binary-path ACL anomalies, scheduled-task plant.
-- **Five built-in research prompts** for downstream agents: LPE, UAC Bypass, RCE / Lateral, Proxy Execution / LOLBin, Admin → SYSTEM / Kernel.
+- **Six built-in research prompts** for downstream agents: LPE, UAC Bypass, RCE / Lateral, Proxy Execution / LOLBin, Admin -> SYSTEM / Kernel, Read-Side Disclosure.
 - **Project Workspaces** for isolating different traces.
 - **Optional Gemini cognitive analysis** via the UI.
 - **Skill-based usage** — works fully agent-driven via `skills/Parse-ProcmonWriteables/SKILL.md` even without the UI.
@@ -81,7 +81,7 @@ The agent runs the parser, follows the shell-output instruction to invoke `Analy
 
 ## Research prompts
 
-Each lead's `ExploitPrimitive` maps to one of five Markdown research prompts at the project root. Hand the relevant prompt to a research agent operating against a snapshotted Windows VM; the prompt frames the threat model, the primitives, the false-positive patterns, the PoC requirements, and the per-lead deliverables.
+Each lead's `ExploitPrimitive` maps to one of six Markdown research prompts at the project root. Hand the relevant prompt to a research agent operating against a snapshotted Windows VM; the prompt frames the threat model, the primitives, the false-positive patterns, the PoC requirements, and the per-lead deliverables.
 
 | Prompt | Primitives covered |
 |---|---|
@@ -90,6 +90,7 @@ Each lead's `ExploitPrimitive` maps to one of five Markdown research prompts at 
 | `RCE_LateralMovement_Research_Prompt.md` | `URL_NTLM_Coerce`, `Theme_NTLM_Coerce`, `DesktopIni_Coerce`, `WebShell_Plant`, `LNK_Hijack`, `Cert_Plant` |
 | `ProxyExecution_LOLBin_Research_Prompt.md` | `LOLBin_Proxy`, `AutoRun_Persistence` |
 | `AdminToSystemKernel_Research_Prompt.md` | `Service_BinaryPath`, `IFEO_Debugger`, `AeDebug`, `ScheduledTask_Plant` |
+| `DeviceRead_Research_Prompt.md` | `CredentialFile_Readable`, `RegistrySecret_Readable`, `Hid_InputCapture_SharedTLC`, `Hid_InputCapture_SystemTLC`, `Hid_DeviceStateLeak`, `Hid_CommandChannel_Write`, `ConDrv_InputInjection`, `ConDrv_ConsoleRead`, `ProcessMemory_Read_CrossIL`, `Section_Read_CrossIL`, `DeviceDirectOpen_Bypass` |
 
 In the UI, the **Research Prompts** tab lists, displays, and copies these prompts. Each lead's details modal shows a "Suggested research prompt" row with a one-click jump.
 

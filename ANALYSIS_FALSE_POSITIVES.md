@@ -177,3 +177,25 @@ Found while verifying the **Phase-1** trace leads (regenerated from `BootLogProc
 **Live Verification Result (`BootLogProcMonAll.CSV` — 6,054,550 events):** Candidate canonical paths reduced from **73,404 → 20,723** (`152s`); high-confidence trace leads reduced from **9,517 raw (4,553 deduplicated) → 91** (`98.0%` reduction from deduplicated / `99.0%` from raw: `73 LPE`, `13 Admin_To_System`, `3 RCE_Lateral`, `2 Proxy_Execution`), cleanly preserving both genuine `SYSTEM` ASUS `ROGLiveService` DLL probes (`Binary_Plant_HighPriv`), the `Everyone:FullControl` NVIDIA `ProgramData` tree, and genuine `LowPriv`-writable `HKLM` keys (`Tracing\*\FileDirectory`, `Wbem\Transports\Decoupled`).
 
 Net effect on the Phase-1 run: the single largest primitive (`COM_HKLM_Hijack`, ~4,695) is ~100% false via FP-7; `COM_Hijack_HKCU` (180) is entirely unproven via FP-12; the file/registry **plant** classes that looked like genuine LPE candidates all resolve to FP-8/9/10/11; and the remaining ~3,000+ coercion/TOCTOU/DACL leads resolve to FP-13 (own-hive/profile, no impersonation, races needing a privilege the std token lacks). Together FP-7…FP-13 account for the overwhelming majority of the 9,517 regenerated Phase-1 leads, leaving **0 new standard-user→SYSTEM code-exec LPE** on this host (the only SYSTEM-executing surface, ASUS plugin loads, is closed by an in-binary cert-pin — a legitimate RE-only lead, not an analysis-phase FP). The one genuine real-world weakness surfaced (NVIDIA `C:\ProgramData\NVIDIA Corporation\**` = `Everyone:FullControl` + unsigned auto-loaded plugin) was flagged correctly by the analyzer; it is code-exec-as-user / cross-user persistence, not a trace-proven SYSTEM LPE on a single-user host.
+
+---
+
+## Read-Side False Positives (FP-R1 .. FP-R13)
+
+The read-surface phase (Phase 2.5) adds disclosure primitives, which have their own FP classes. These are implemented in `Enrich-ReadSurfaces/SKILL.md` and must be applied before any read-side lead is reported.
+
+| ID | Class | Why it is false | Mitigation implemented |
+|----|-------|-----------------|------------------------|
+| FP-R1 | **SDDL != access** | A HID collection SDDL that grants `Everyone 0x1201bf` can still refuse `FILE_READ_DATA` at create time (measured on the K55 keyboard). A DACL-only device verdict is worthless. | Device read claims require `ProbeMethod=empirical-open`; the SDDL is recorded as context only. |
+| FP-R2 | **System TLC denial is by design** | Keyboard/mouse/pen/touch collections are opened exclusively by the OS. The denial is the control, not a bug. | `Hid_InputCapture_SystemTLC` is a canary: it fires only when a system collection *accepts* `FILE_READ_DATA`. |
+| FP-R3 | **Shared TLC without the mirror signature** | Most vendor/consumer collections are readable and carry only RGB/telemetry. | `Hid_InputCapture_SharedTLC` requires `MIRROR_SIG` (or a keyboard-usage descriptor); otherwise the lead is `Hid_DeviceStateLeak` at Low. |
+| FP-R4 | **Same session / own data** | Reading your own console/clipboard/screen is not escalation. | Cross-IL, cross-session or secure-desktop reach required for High/Critical. |
+| FP-R5 | **Stale device interfaces** | DeviceClasses registry keys outlive devices (36/52 dead on the dev host). | Present-only enumeration (`DIGCF_PRESENT`); `ERROR_FILE_NOT_FOUND` entries are dropped. |
+| FP-R6 | **Virtual / absent device** | VM/RDP/headless hosts have no physical keyboard; phantom devnodes prove nothing. | `IsVirtualDevice` / `IsInputDevice` recorded; input-capture leads require a present input device. |
+| FP-R7 | **Capability broker** | Camera/mic/AppContainer access is brokered; the device DACL is the wrong layer. | Device DACL never yields a Sandbox_Escape claim by itself. |
+| FP-R8 | **Service-SID grant** | A read granted to `NT SERVICE\x` is not a user-readable surface. | Service SIDs are tracked separately (`WritableServiceSids`); not credited to LowPriv. |
+| FP-R9 | **Device name != driver name** | The FP-1 category error: `\Device\X` and `Services\Y` are unrelated objects. | Device SDs are never derived from `Services\*\Security`. |
+| FP-R10 | **Readable by SYSTEM only** | Not an escalation. | `ReadableFrom` must be LowPriv, AppContainer or MediumILAdmin. |
+| FP-R11 | **Encrypted / keyed blob** | A DPAPI blob or EFS file is a chain item, not a standalone finding. | Classified as `KeePassDatabase` (Medium) or documented as a chain item. |
+| FP-R12 | **Documented vendor interface** | RW on a vendor HID collection is the vendor API (iCUE/OpenRGB). | `Hid_CommandChannel_Write` fires only on input devices with output/feature reports; severity Medium, never credited as code exec. |
+| FP-R13 | **Mode-gated mirror** | The vendor mirror may only stream while vendor software runs. | `Test-HidInputCapture.ps1` records the vendor-software-off result; a mode-dependent capture is downgraded to session-wide. |

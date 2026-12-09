@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
     Returns the research-prompt filename that best matches an ExploitPrimitive
@@ -83,6 +83,19 @@ $ResearchPromptCatalog = @(
         Title = 'Admin -> SYSTEM / Kernel'
         File = 'AdminToSystemKernel_Research_Prompt.md'
         Primitives = @('Service_BinaryPath','IFEO_Debugger','AeDebug','ScheduledTask_Plant','Kernel_Device_IOCTL_Surface')
+    },
+    [PSCustomObject]@{
+        Id = 'device_read'
+        Title = 'Read-Side Disclosure (Input Capture / Credentials / Device Reads)'
+        File = 'DeviceRead_Research_Prompt.md'
+        Primitives = @(
+            'CredentialFile_Readable','RegistrySecret_Readable',
+            'Hid_InputCapture_SharedTLC','Hid_InputCapture_SystemTLC',
+            'Hid_DeviceStateLeak','Hid_CommandChannel_Write',
+            'ConDrv_InputInjection','ConDrv_ConsoleRead',
+            'ProcessMemory_Read_CrossIL','Section_Read_CrossIL',
+            'DeviceDirectOpen_Bypass','Pipe_Client_Read'
+        )
     }
 )
 
