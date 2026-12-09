@@ -137,7 +137,21 @@ if ($Start) {
     $Providers | Out-File $ManifestPath -Encoding ascii
 
     Write-Host "[+] Binding Kernel & Subsystem Providers: File, Process, Auditing, Registry, RPC, COM, WMI, Object..."
-    & logman.exe create trace $TraceName -pf "$ManifestPath" -o "$OutputPath" -ets | Out-Null
+    # Use -p by provider NAME rather than -pf with a manifest: logman's -pf parser is picky
+    # about provider-file syntax and fails with "Element not found" on some builds, silently
+    # producing no ETL. -p accepts names or GUIDs and fails loudly, which we now check.
+    $logmanArgs = @('create', 'trace', $TraceName)
+    foreach ($prov in $Providers) {
+        $parts = $prov -split '\s+', 3
+        if ($parts.Count -eq 3) { $logmanArgs += @('-p', $parts[0], $parts[1], $parts[2]) }
+    }
+    $logmanArgs += @('-o', "$OutputPath", '-ets')
+    & logman.exe @logmanArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[!] ERROR: logman failed to create the ETW session (exit $LASTEXITCODE). No trace will be captured." -ForegroundColor Red
+        Write-Host "    Try an elevated (Administrator) PowerShell, and verify with: logman query -ets" -ForegroundColor Yellow
+        exit 1
+    }
 
     Write-Host "[+] ETW Trace '$TraceName' is actively running and locked securely to OS." -ForegroundColor Green
 

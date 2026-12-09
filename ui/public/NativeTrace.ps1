@@ -160,7 +160,18 @@ if ($Start) {
     $Providers | Out-File $ManifestPath -Encoding ascii
 
     Write-Host "[+] Binding Kernel & Subsystem Providers..."
-    & logman.exe create trace $TraceName -pf "$ManifestPath" -o "$EtlPath" -ets | Out-Null
+    # Provider names via -p (robust); fail loudly instead of silently producing no ETL.
+    $logmanArgs = @('create', 'trace', $TraceName)
+    foreach ($prov in $Providers) {
+        $parts = $prov -split '\s+', 3
+        if ($parts.Count -eq 3) { $logmanArgs += @('-p', $parts[0], $parts[1], $parts[2]) }
+    }
+    $logmanArgs += @('-o', "$EtlPath", '-ets')
+    & logman.exe @logmanArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[!] ERROR: logman failed to create the ETW session (exit $LASTEXITCODE). No trace will be captured." -ForegroundColor Red
+        exit 1
+    }
 
     Write-Host "[+] ETW Trace '$TraceName' is actively running." -ForegroundColor Green
 
