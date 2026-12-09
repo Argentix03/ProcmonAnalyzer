@@ -784,6 +784,28 @@ app.post('/api/enrich', (req, res) => {
         res.status(500).json({ success: false, error: e.message });
     }
 });
+const ANALYZE_SCRIPT = path.join(ROOT_DIR, 'skills', 'Analyze-ExecutionLeads', 'scripts', 'AnalyzeExecutionLeads.ps1');
+
+// Re-run the analyzer over an existing project (no re-parse). Picks up a fresh device-handle
+// audit and read-surface feeds without re-uploading the trace.
+app.post('/api/reanalyze', (req, res) => {
+    try {
+        const project = sanitizeProjectName(String((req.body || {}).project || ''));
+        if (!project) return res.status(400).json({ success: false, error: 'Missing project' });
+        const dir = path.join(PROJECTS_DIR, project);
+        const feed = path.join(dir, 'writable_paths.json');
+        if (!fs.existsSync(feed)) return res.status(404).json({ success: false, error: 'Project has no parsed feed (upload a trace first)' });
+        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ANALYZE_SCRIPT, '-JsonFeed', feed, '-OutputPath', dir, '-Silent'];
+        const dha = path.join(dir, 'device_handles.json');
+        if (fs.existsSync(dha)) { args.push('-DeviceHandleAuditPath', dha); }
+        execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 900000, windowsHide: true });
+        const hc = readSafeJson(path.join(dir, 'high_confidence_leads.json'));
+        const cg = readSafeJson(path.join(dir, 'cognitive_review_queue.json'));
+        res.json({ success: true, leads: Array.isArray(hc) ? hc.length : 0, cognitive: Array.isArray(cg) ? cg.length : 0 });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
 app.get('/api/read-surfaces', (req, res) => {
     const project = sanitizeProjectName(String((req.query || {}).project || ''));
     const dirs = [];

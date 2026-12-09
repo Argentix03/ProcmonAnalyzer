@@ -532,7 +532,7 @@ flowchart TD
 3. **Phase 2.5 — Read-Side Surface (`Rev 4.2`, Zero Driver / Zero MCP / Zero VM) — [COMPLETED - static/dynamic tooling shipped, VM runs pending]:**
    - **Delivered:** `skills/_shared/ReadAccess.ps1` (shared SID-based read perspectives); `Enrich-ReadSurfaces` (credential-file/registry-secret scan + `read_surfaces_audit.json`); `Probe-HidSurface.ps1` (present-only HID enumeration, caps/usage-page classification, empirical access matrix, `MIRROR_SIG`, `device_read_surfaces.json`); `Test-HidInputCapture.ps1` (two-phase VM-gated capture verifier, refuses non-VM hosts); parser `ReadableFrom` + `read_surfaces.json` emission + `DeviceIoControl` decoding; `Enrich-SystemPermissions` `PROCESS_VM_READ` audit; analyzer `-ReadSurfacePath` merge + read-side categories; `DeviceRead_Research_Prompt.md` wired into all four catalogs; FP-R1..FP-R13 documented.
    - **Trace-driven contract:** the probe builds `hid_device_catalog.json` (context only, no leads); the parser emits `device_access.json` (who opened/read which device); the analyzer joins them and only then emits `Hid_InputCapture_*` / `Device_Read_Observed`. `Test-ReadSurfaces.ps1` verifies exactly this with a synthetic trace (catalog alone produces zero device leads).
-   - **Still manual:** the VM capture runs (secure desktop / vendor-software-off / macro upload) and the UI "Read Surfaces" tab.
+   - **Still manual:** the VM capture runs (secure desktop / vendor-software-off / macro upload). The UI Read Surfaces tab and the project "Re-analyze" action shipped in Rev 4.2.1 (the tab embeds the standalone page for the active project; Re-analyze re-runs the analyzer over an existing `writable_paths.json`).
    - **Parser:** read-mask evaluation (`FILE_READ_DATA` / `READ_CONTROL` / `GENERIC_READ`) in `Invoke-DaclEvaluation`; stop dropping read-only paths at [#L2522](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) and emit `read_surfaces.json`; replace the SCM-SD device heuristic ([#L2081](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1)) with real `_DEVICE_OBJECT` SD + empirical open probe; decode `DeviceIoControl` control codes ([#L434](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1)); evaluate actual section map rights ([#L2072](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1)); add the credential-file/registry classifier.
    - **New skill `Enrich-ReadSurfaces`** (separate from `Enrich-SystemPermissions`, whose contract forbids opening devices): present-only enumeration (`CM_Get_Device_ID_List` — 36/52 `DeviceClasses` entries were stale), `HidD_GetPreparsedData`/`HidP_GetCaps` on 0-access handles, `MIRROR_SIG` classification, per-mask open matrix with exact `Win32Error`, device-stack / virtual-device resolution.
    - **Analyzer:** rules R40–R51, `ReadableFrom` perspective, `Credential_Capture` / `Information_Disclosure` categories, FP-R1…R13 suppressions.
@@ -572,7 +572,7 @@ flowchart TD
 
 ## 9. Backlog - Miscellaneous Scans (active, opt-in side feature)
 
-> **Status: PLANNED, not implemented.** The product stays **capture -> parse -> analyze -> research**. This is a deliberate side door for host-state audits that no trace window can express. Nothing here runs automatically.
+> **Status: PARTIAL.** The enrichers ship and run from the UI (`credential-readability`, `hid-surface`, `device-handles`, plus the system-permission auditor), but the `Misc-Scans` dispatcher/`misc_scans/` output tree is not built yet. The product stays **capture -> parse -> analyze -> research**; this is a deliberate side door for host-state audits that no trace window can express.
 
 ### 9.1 Why this exists
 
@@ -652,3 +652,13 @@ Exit criteria: from the UI, a single click runs `hid-catalog` and shows the coll
 - Not a continuous or scheduled scanner.
 - Not counted in lead budgets or false-positive metrics.
 - No network scanning, no exploitation, no host modification without a separate explicit decision.
+
+## 10. Backlog (post-Rev 4.2.1)
+
+Ordered, not committed. None of these are required for the current contract.
+
+1. **Multi-session correlation (read side).** Enumerate WTS sessions/users and mark a device handle as *cross-session* when the holder is not the session that owns the console input, including RDP sessions. Today the handle audit records `SessionId`/`SameSessionAsConsole`; this would add the user mapping and the secure-desktop status so a lead can say "session 0 service reads session 2 RDP input".
+2. **Streaming AI responses + cost accounting.** The provider calls are non-streaming; add SSE streaming where supported and per-provider token/cost estimates (input vs output pricing) so long cognitive runs are predictable.
+3. **Packaging.** One-command setup: Node dependency install, PS version check, optional WPKG/SDK detection, and a signed launcher. Reduces the manual quickstart to a single step.
+4. **Misc-Scans dispatcher.** See section 9.2 - `scans.json` + `Invoke-MiscScan.ps1` + `misc_scans/<id>/<utc>.json`, with the existing enrichers registered.
+5. **VM validation runs** (section 8.2, phase 2.5) and **Module 5** (section 8.2, phase 4) stay VM-gated.

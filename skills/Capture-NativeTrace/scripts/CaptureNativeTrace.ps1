@@ -2,7 +2,10 @@ param(
     [switch]$Start,
     [switch]$Stop,
     [string]$TraceName = "NativeRedTeamTrace",
-    [string]$OutputPath = (Join-Path $env:TEMP 'RawTrace.etl')
+    [string]$OutputPath = (Join-Path $env:TEMP 'RawTrace.etl'),
+    # Also record HID class/miniport WPP events (hidclass/hidusb). Captured by GUID;
+    # tracerpt cannot decode WPP without TMFs - decode later with tracefmt + tracepdb.
+    [switch]$IncludeHidWpp
 )
 
 if (-not $Start -and -not $Stop) {
@@ -67,18 +70,20 @@ namespace Win32Security {
             string integrity = "Unknown";
             if (result) {
                 IntPtr pSid = Marshal.ReadIntPtr(tokenInfo);
-                IntPtr countPtr = GetSidSubAuthorityCount(pSid);
-                byte count = Marshal.ReadByte(countPtr);
-                IntPtr authPtr = GetSidSubAuthority(pSid, (uint)(count - 1));
-                uint authVal = (uint)Marshal.ReadInt32(authPtr);
-
-                if (authVal == 0x0000) integrity = "Untrusted";
-                else if (authVal < 0x2000) integrity = "Low";
-                else if (authVal < 0x2010) integrity = "Medium";
-                else if (authVal < 0x3000) integrity = "Medium Plus";
-                else if (authVal < 0x4000) integrity = "High";
-                else if (authVal < 0x5000) integrity = "System";
-                else integrity = "Protected Process";
+                // Parse the SID directly (Revision/Count/Authority/subauthorities). The
+                // GetSidSubAuthorityCount P/Invoke returned garbage, mislabelling processes.
+                byte count = Marshal.ReadByte(pSid, 1);
+                if (count < 1 || count > 15) { integrity = "Unknown"; }
+                else {
+                    uint authVal = (uint)Marshal.ReadInt32(pSid, 8 + (count - 1) * 4);
+                    if (authVal == 0x0000) integrity = "Untrusted";
+                    else if (authVal < 0x2000) integrity = "Low";
+                    else if (authVal < 0x2010) integrity = "Medium";
+                    else if (authVal < 0x3000) integrity = "Medium Plus";
+                    else if (authVal < 0x4000) integrity = "High";
+                    else if (authVal < 0x5000) integrity = "System";
+                    else integrity = "Protected Process";
+                }
             }
 
             Marshal.FreeHGlobal(tokenInfo);
@@ -156,9 +161,14 @@ if ($Start) {
         Write-Host "[!] ERROR: none of the configured ETW providers exist on this build. No trace will be captured." -ForegroundColor Red
         exit 1
     }
+    if ($IncludeHidWpp) {
+        $manifestLines.Add('{47c779cd-4efd-49d7-9b10-9f16e5c25d06} 0x7FFFFFFF 0xFF')  # hidclass
+        $manifestLines.Add('{896f2806-9d0e-4d5f-aa25-7acdbf4eaf2c} 0x7FFFFFFF 0xFF')  # hidusb
+        Write-Host "[+] HID WPP providers enabled (decode with tracefmt; see ROADMAP 5.1)." -ForegroundColor Gray
+    }
     $manifestLines | Out-File $ManifestPath -Encoding ascii
 
-    Write-Host "[+] Binding Kernel & Subsystem Providers ($($manifestLines.Count) resolved$(if ($skipped.Count) { ", skipped: $($skipped -join ', ')" }))..." -ForegroundColor Gray
+    Write-Host "[+] Binding $($manifestLines.Count) ETW provider(s)$(if ($skipped.Count) { ", unavailable: $($skipped -join ', ')" })..." -ForegroundColor Gray
     & logman.exe create trace $TraceName -pf "$ManifestPath" -o "$OutputPath" -ets | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] ERROR: logman failed to create the ETW session (exit $LASTEXITCODE). No trace will be captured." -ForegroundColor Red

@@ -32,6 +32,29 @@ It is built specifically to *not* miss good leads and *not* spam you with the we
 cd ui
 npm install
 node server.js
+# open http://localhost:3000
+```
+
+The server must run **elevated** for full-coverage enrichment (the device-handle audit needs `PROCESS_DUP_HANDLE` on other users' processes). Without elevation it still runs, but only sees same-user processes and records `Elevated: false` in `device_handles.json`.
+
+What the UI does on your behalf:
+
+- **Upload** (CSV/JSON) -> parser -> **device-handle audit** (catalog bootstrap + point-in-time holders) -> read-surface enrichment -> analyzer.
+- **Run enrichments** (sidebar) -> HID catalog, device handles, credential surfaces, system permissions into the active project.
+- **Read Surfaces** tab -> embedded review page for the active project (HID collections, handle holders, credential surfaces), with **Run enrichments** and **Re-analyze project** actions.
+- **AI providers**: Gemini / OpenAI / Claude / DeepSeek - paste a key in the settings card; keys stay in the browser.
+
+## Capturing a trace
+
+`NativeTrace.ps1` (download from the UI) is capture-only: it records ETW file/registry/process/security/RPC/COM/WMI events and writes `NativeWritablePaths.csv`. It does **not** run enrichments - those run when you upload the CSV. Add `-IncludeHidWpp` to also record hidclass/hidusb WPP events (decode with `tracefmt` + TMFs; see ROADMAP 5.1).
+
+## Tests
+
+```powershell
+.\Test-Analyzer.ps1        # 31 analyzer primitives
+.\Test-ReadSurfaces.ps1    # trace-device contract (12)
+.\Test-DeviceRead.ps1      # handle-audit classification, enricher fixture, -IncludeHidWpp manifest
+```
 ```
 
 Open `http://localhost:3000` and drop in your Procmon `.CSV` exports. (Convert `.PML` binary traces with Procmon's `File → Save As → CSV` first.)

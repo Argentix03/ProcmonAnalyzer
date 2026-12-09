@@ -139,7 +139,10 @@
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="vertical-align:middle; margin-right:5px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="18" x2="8" y2="18"/><line x1="16" y1="14" x2="8" y2="14"/><line x1="10" y1="10" x2="8" y2="10"/></svg>
                     Research Prompts
                 </button>
-                <button class="tab" data-target="analyticsPanel" id="analyticsTabBtn">
+                <button class="tab" data-target="readSurfacesPanel" id="readSurfacesTabBtn">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="vertical-align:middle; margin-right:5px;"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+                    Read Surfaces
+                </button>                <button class="tab" data-target="analyticsPanel" id="analyticsTabBtn">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="vertical-align:middle; margin-right:5px;"><rect x="3" y="12" width="4" height="9"/><rect x="10" y="6" width="4" height="15"/><rect x="17" y="2" width="4" height="19"/></svg>
                     Analytics
                 </button>
@@ -244,7 +247,17 @@
                 </div>
 
                 <!-- Analytics Panel -->
-                <div class="list-panel" id="analyticsPanel">
+                <div class="list-panel" id="readSurfacesPanel">
+                <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
+                    <span style="font-size:0.82rem; color:var(--text-muted);">Project:</span>
+                    <strong id="rsProjectName" style="font-size:0.85rem;">-</strong>
+                    <button id="rsRunEnrichBtn" style="background:transparent; color:var(--text-main); border:1px solid var(--border); padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Run enrichments</button>
+                    <button id="rsReanalyzeBtn" style="background:var(--accent); color:#fff; border:none; padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Re-analyze project</button>
+                    <span id="rsStatus" style="font-size:0.75rem; color:var(--text-muted);"></span>
+                </div>
+                <iframe id="readSurfacesFrame" src="about:blank" style="width:100%; height:calc(100vh - 250px); border:1px solid var(--border); border-radius:8px; background:#0f1115;"></iframe>
+            </div>
+            <div class="list-panel" id="analyticsPanel">
                     <div class="analytics-header">
                         <span class="analytics-title">Telemetry Intelligence Dashboard</span>
                         <span class="analytics-subtitle" id="analyticsSubtitle">Load a trace file to populate charts</span>

@@ -1995,6 +1995,8 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
             if ($usagePage -match '0x([0-9a-fA-F]+)') { $upInt = [Convert]::ToInt32($matches[1], 16) } elseif ($usagePage -match '^\d+$') { $upInt = [int]$usagePage }
             $usageInt = 0
             if ($usage -match '0x([0-9a-fA-F]+)') { $usageInt = [Convert]::ToInt32($matches[1], 16) } elseif ($usage -match '^\d+$') { $usageInt = [int]$usage }
+            $usagePageText = if ($usagePage -match '0x[0-9a-fA-F]+') { $usagePage } elseif ($upInt -gt 0) { ('0x{0:X4}' -f $upInt) } else { $usagePage }
+            $usageText = if ($usage -match '0x[0-9a-fA-F]+') { $usage } elseif ($usageInt -gt 0) { ('0x{0:X4}' -f $usageInt) } else { $usage }
             $inputClass = if ($upInt -eq 1 -and $usageInt -eq 6) { 'Keyboard' }
                           elseif ($upInt -eq 1 -and $usageInt -eq 2) { 'Mouse' }
                           elseif ($upInt -eq 0x0C -and $usageInt -eq 1) { 'Consumer-control' }
@@ -2021,14 +2023,16 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
                    else { 'Low' }
             $prim = if ($mirror) { 'Hid_Device_Handle_Read' } else { 'Device_Handle_Read' }
             $why = if ($mirror) {
-                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity), session $holderSess) holds a READ handle to HID collection $devKey at audit time (usage page $usagePage, usage $usage, class: $inputClass; $readableFrom; $sessionScope). " +
+                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity), session $holderSess) holds a READ handle to HID collection $devKey at audit time (usage page $usagePageText, usage $usageText, class: $inputClass; $readableFrom; $sessionScope). " +
                 "This is a disclosure surface, not a malware verdict. Confirm what the device actually carries and which boundary that crosses: (1) DATA CLASS - map usage page/usage and, in a snapshotted VM, capture one report while typing a known string to prove the collection carries human input or state; (2) SCOPE - determine whether report delivery is confined to the holder session/desktop or whether a process in another session (or on the secure desktop) receives the same reports; compare holder session $holderSess with console session $consoleSess; (3) BOUNDARY - compare the holder integrity with the integrity of the input's intended consumer; if a lower-integrity or different-session principal can read input produced for a higher-integrity or console session, treat it as an information-disclosure primitive and quantify which secrets cross that boundary. Whether the current holder is the device vendor is a mitigation question, not the severity verdict."
             } else {
-                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity), session $holderSess) holds a read handle to device $($h.ObjectName) (usage page $usagePage, usage $usage, class: $inputClass; $sessionScope). Not a catalogued key-state mirror - map the usage page/usage to the data class, then test whether reports reach a different session or a higher-integrity consumer before rating."
+                "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity), session $holderSess) holds a read handle to device $($h.ObjectName) (usage page $usagePageText, usage $usageText, class: $inputClass; $sessionScope). Not a catalogued key-state mirror - map the usage page/usage to the data class, then test whether reports reach a different session or a higher-integrity consumer before rating."
             }
             $disp = if ([string]::IsNullOrWhiteSpace($devKey)) { [string]$h.ObjectName } else { "DeviceKey://$devKey" }
-            if ($dhaSeen.Contains($disp)) { continue }
-            [void]$dhaSeen.Add($disp)
+            # One lead per (device, holder): several processes can hold the same collection.
+            $dhaKey = "$disp|$($h.ProcessId)"
+            if ($dhaSeen.Contains($dhaKey)) { continue }
+            [void]$dhaSeen.Add($dhaKey)
             $hardcodedLeads.Add([PSCustomObject]@{
                 Severity = $sev; Type = if ($mirror) { 'Read Handle to HID Collection (Disclosure Surface)' } else { 'Read Handle to Device Object' }
                 ExploitPrimitive = $prim
@@ -2049,8 +2053,8 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
                 ReadableByLowPriv = if ($readableFrom -match 'allows read') { $true } else { $null }; ReadableByMediumILAdmin = $null; ReadableByHighILAdmin = $null; ReadableByAppContainer = $null
                 AclSource = 'handle-audit'
                 DeviceKey = $devKey
-                DeviceUsagePage = $usagePage
-                DeviceUsage = $usage
+                DeviceUsagePage = $usagePageText
+                DeviceUsage = $usageText
                 InputClass = $inputClass
                 MirrorSignature = $mirror
                 SessionScope = $sessionScope

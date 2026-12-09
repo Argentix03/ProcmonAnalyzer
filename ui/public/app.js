@@ -307,8 +307,60 @@ document.addEventListener('DOMContentLoaded', () => {
             panels.forEach(p => p.classList.remove('active'));
             tab.classList.add('active');
             document.getElementById(tab.dataset.target).classList.add('active');
+            if (tab.dataset.target === 'readSurfacesPanel') { loadReadSurfaces(); }
         });
     });
+
+    // ── Read Surfaces tab ────────────────────────────────────────────────
+    const rsFrame = document.getElementById('readSurfacesFrame');
+    const rsProjectName = document.getElementById('rsProjectName');
+    const rsStatus = document.getElementById('rsStatus');
+
+    function loadReadSurfaces() {
+        const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
+        if (rsProjectName) rsProjectName.textContent = proj || '(none)';
+        if (rsFrame) rsFrame.src = '/read-surfaces.html' + (proj ? '?project=' + encodeURIComponent(proj) : '');
+    }
+
+    const rsRunBtn = document.getElementById('rsRunEnrichBtn');
+    if (rsRunBtn) {
+        rsRunBtn.addEventListener('click', async () => {
+            const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
+            rsRunBtn.disabled = true;
+            if (rsStatus) rsStatus.textContent = 'Running enrichments...';
+            try {
+                const res = await fetch('/api/enrich', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ project: proj, systemPermissions: true })
+                });
+                const d = await res.json();
+                if (rsStatus) rsStatus.textContent = d.success ? 'Enrichments complete.' : 'Partial: ' + ((d.results || []).filter(r => !r.ok).map(r => r.step).join(', ') || d.error);
+                loadReadSurfaces();
+            } catch (e) {
+                if (rsStatus) rsStatus.textContent = 'Failed: ' + e.message;
+            } finally { rsRunBtn.disabled = false; }
+        });
+    }
+
+    const rsReBtn = document.getElementById('rsReanalyzeBtn');
+    if (rsReBtn) {
+        rsReBtn.addEventListener('click', async () => {
+            const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
+            rsReBtn.disabled = true;
+            if (rsStatus) rsStatus.textContent = 'Re-analyzing...';
+            try {
+                const res = await fetch('/api/reanalyze', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ project: proj })
+                });
+                const d = await res.json();
+                if (rsStatus) rsStatus.textContent = d.success ? ('Re-analyzed: ' + d.leads + ' lead(s).') : ('Failed: ' + d.error);
+                loadReadSurfaces();
+            } catch (e) {
+                if (rsStatus) rsStatus.textContent = 'Failed: ' + e.message;
+            } finally { rsReBtn.disabled = false; }
+        });
+    }
 
     // Drag and Drop Logic
     dropZone.addEventListener('dragover', (e) => {
