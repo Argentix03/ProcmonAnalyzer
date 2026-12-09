@@ -585,6 +585,12 @@ namespace Win32DeviceMap {
                                        !pathRaw.StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase) &&
                                        !pathRaw.StartsWith(@"\Device\NamedPipe", StringComparison.OrdinalIgnoreCase) &&
                                        !pathRaw.StartsWith(@"\Device\Mup", StringComparison.OrdinalIgnoreCase);
+                    // HID interfaces can arrive as \Device\HID#..., \\?\HID#... or (after \??\ stripping) HID#...
+                    if (!isDeviceObj &&
+                        (pathRaw.StartsWith(@"HID#", StringComparison.OrdinalIgnoreCase) ||
+                         pathRaw.StartsWith(@"\\?\HID#", StringComparison.OrdinalIgnoreCase))) {
+                        isDeviceObj = true;
+                    }
                     bool isOmNamespace = pathRaw.StartsWith(@"\BaseNamedObjects\", StringComparison.OrdinalIgnoreCase) ||
                                          pathRaw.StartsWith(@"\Sessions\", StringComparison.OrdinalIgnoreCase) ||
                                          pathRaw.StartsWith(@"\RPC Control\", StringComparison.OrdinalIgnoreCase);
