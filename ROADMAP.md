@@ -332,6 +332,10 @@ Consequence: "which process read the keyboard-mirror device" cannot be answered 
 
 Verdict: **both available capture tools are blind to HID device reads.** The trace-driven device rule is correct but has no data source until Module 5 (or another handle-open source) exists.
 
+**No-driver ETW path exhausted.** `Microsoft-Windows-Kernel-Audit-API-Calls` (`{E02A841C-75A3-4FA7-AFC8-AE09CF9B7F23}`) exists on this build and fires (25,451 events, IDs 5/6) while the reader runs in the same capture (273 events from its PID), but its payload is a **single integer API-call code** - no object name, no path. It cannot identify the device.
+
+Conclusion: all no-driver telemetry on this build (Procmon minifilter, Kernel-File, Kernel-Audit-API-Calls, Kernel-Object absent) is blind to HID device I/O. Module 5 (`ObRegisterCallbacks` on `IoFileObjectType`) is the required source for the device-read rule.
+
 ## 6. Next-Gen MCP Ecosystem (Reversing, Debugging, and Usermode UI)
 
 Upgrading the agent's MCP toolbelt transforms `ProcmonAnalyzer` from a **trace triage tool** into an **autonomous vulnerability research & static+dynamic verification pipeline**.
