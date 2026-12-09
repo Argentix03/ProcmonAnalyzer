@@ -44,6 +44,12 @@ param(
     [string]$DeviceCatalogPath = '',
     [switch]$IncludeNonHid,
     [int]$MaxHandlesPerProcess = 200000,
+
+    # Per-handle name-query timeout (ms). NtQueryObject blocks on some pipe handles.
+    [int]$QueryTimeoutMs = 50,
+
+    # Hard wall-clock budget for the whole audit (seconds). Partial results are marked Truncated.
+    [int]$TimeoutSeconds = 90,
     [switch]$Silent
 )
 
@@ -90,6 +96,20 @@ public static class Dha {
             if (sp == IntPtr.Zero || len <= 0) return "";
             return Marshal.PtrToStringUni(sp, len / 2);
         } catch { return ""; } finally { Marshal.FreeHGlobal(buf); }
+    }
+
+    // NtQueryObject can block indefinitely on some file/pipe handles. Run each query on a
+    // short-lived background thread and abandon it on timeout (the thread stays blocked but is
+    // isolated), which keeps the audit bounded.
+    public static string NameOfHandleTimeout(IntPtr h, int ms, out bool timedOut) {
+        timedOut = false;
+        string result = null;
+        var t = new System.Threading.Thread(() => { try { result = NameOfHandle(h); } catch { } });
+        t.IsBackground = true;
+        t.Start();
+        if (t.Join(ms)) return result ?? "";
+        timedOut = true;
+        return "";
     }
 
     // Open an interface path with zero access and read its PDO object name.
@@ -140,8 +160,9 @@ public static class Dha {
     }
 
     public static Entry[] Enumerate(int[] pids, bool includeNonHid, string[] mappedPdos, int maxPerProcess,
-        out int totalHandles, out int scanned, out string skipped) {
-        totalHandles = 0; scanned = 0; skipped = "";
+        int queryTimeoutMs, long deadlineTicks, out int totalHandles, out int scanned, out string skipped,
+        out bool truncated, out int timedOutQueries) {
+        totalHandles = 0; scanned = 0; skipped = ""; truncated = false; timedOutQueries = 0;
         var pidSet = new HashSet<int>();
         if (pids != null) foreach (int p in pids) pidSet.Add(p);
         var pdoSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -197,7 +218,10 @@ public static class Dha {
                 IntPtr dup;
                 if (!DuplicateHandle(ph, new IntPtr(hv), self, out dup, 0, false, 2)) continue;
                 try {
-                    string name = NameOfHandle(dup);
+                    if (deadlineTicks > 0 && DateTime.UtcNow.Ticks > deadlineTicks) { truncated = true; break; }
+                    bool qTo = false;
+                    string name = queryTimeoutMs > 0 ? NameOfHandleTimeout(dup, queryTimeoutMs, out qTo) : NameOfHandle(dup);
+                    if (qTo) { timedOutQueries++; if (timedOutQueries > 40) { truncated = true; break; } continue; }
                     if (string.IsNullOrEmpty(name)) continue;
                     if (!name.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase)) continue;
                     bool isHid = name.IndexOf("HID#", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -252,8 +276,9 @@ $targets = @($targets | Sort-Object -Unique)
 if (-not $Silent) {
     Write-Host "[*] Device-handle audit ($(if ($elevated) { 'elevated' } else { 'standard user: own processes' }))$(if ($targets.Count) { ", target PIDs: $($targets -join ',')" })..." -ForegroundColor Cyan
 }
-$totalHandles = 0; $scanned = 0; $skipped = ''
-$entries = [Dha]::Enumerate([int[]]$targets, [bool]$IncludeNonHid, [string[]]@($deviceMap.Keys), $MaxHandlesPerProcess, [ref]$totalHandles, [ref]$scanned, [ref]$skipped)
+$totalHandles = 0; $scanned = 0; $skipped = ''; $truncated = $false; $timedOut = 0
+$deadlineTicks = if ($TimeoutSeconds -gt 0) { [DateTime]::UtcNow.AddSeconds($TimeoutSeconds).Ticks } else { 0 }
+$entries = [Dha]::Enumerate([int[]]$targets, [bool]$IncludeNonHid, [string[]]@($deviceMap.Keys), $MaxHandlesPerProcess, $QueryTimeoutMs, $deadlineTicks, [ref]$totalHandles, [ref]$scanned, [ref]$skipped, [ref]$truncated, [ref]$timedOut)
 
 $procNames = @{}
 function Get-ProcName([int]$id) {
@@ -297,6 +322,8 @@ $out = [PSCustomObject]@{
     TotalHandles      = $totalHandles
     FileHandlesScanned = $scanned
     SkippedProcesses  = $skipped
+    Truncated         = $truncated
+    TimedOutQueries   = $timedOut
     DeviceHandleCount = $handles.Count
     DeviceHandles     = @($handles)
     Note              = 'Point-in-time host-state snapshot, not a trace. Device identity comes from opening catalog interfaces and matching PDO names. Elevation widens coverage.'
