@@ -240,6 +240,13 @@ if ($Stop) {
     $PidWmiContext    = @{}
     $reader = [System.IO.File]::OpenText($RawCsvPath)
     $MatchCount = 0
+    $UnmappedVolumeEvents = 0
+    $UnmappedVolumes = New-Object System.Collections.Generic.HashSet[string]
+
+    if ($DriveMap.Count -eq 0) {
+        Write-Host "[!] No drive-letter map could be built (no fixed/removable volumes visible)." -ForegroundColor Yellow
+        Write-Host "    Device paths will be skipped rather than guessed as C:\ (see PORTABILITY_TODO)." -ForegroundColor Yellow
+    }
 
     while ($null -ne ($line = $reader.ReadLine())) {
         if ($line.StartsWith("Microsoft-Windows-Kernel-Process")) {
@@ -317,7 +324,10 @@ if ($Stop) {
                     if ($DriveMap.ContainsKey($volumePart)) {
                         $RawPath = $DriveMap[$volumePart] + $restPart
                     } else {
-                        $RawPath = "C:" + $restPart
+                        # Never assume C: — a wrong drive letter attaches ACL verdicts to the wrong disk.
+                        [void]$UnmappedVolumes.Add($volumePart)
+                        $UnmappedVolumeEvents++
+                        continue
                     }
                 }
             } elseif ($RawPath -match "(?i)^\\REGISTRY\\MACHINE\\(.*)$") {
@@ -380,6 +390,12 @@ if ($Stop) {
 
     $ProcmonEvents | Export-Csv -Path $OutputPath -NoTypeInformation -Encoding UTF8
     Write-Host "[+] Pipeline Complete! Exported $MatchCount events to: $OutputPath" -ForegroundColor Green
+
+    if ($UnmappedVolumeEvents -gt 0) {
+        Write-Host "[!] Skipped $UnmappedVolumeEvents event(s) on volumes missing from this host's drive map: $((@($UnmappedVolumes) | Sort-Object) -join ', ')" -ForegroundColor Yellow
+        Write-Host "    They were NOT remapped to C: (that would attach ACL verdicts to the wrong disk)." -ForegroundColor Yellow
+        Write-Host "    Parse on the host where the trace was captured, or re-capture with those volumes mounted." -ForegroundColor Yellow
+    }
 
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue

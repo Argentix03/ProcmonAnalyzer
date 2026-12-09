@@ -60,6 +60,17 @@ If you want a Procmon-free capture, the bundled `ui/public/NativeTrace.ps1` ship
 
 Then upload the generated `NativeWritablePaths.csv` into the UI (or hand it to the parsing skill).
 
+## Portability
+
+The analyzer makes no assumptions about drive letters, account names, locales, or install paths:
+
+- **Parse on the host that produced the trace.** ACL verdicts are computed live (`Get-Acl` / registry DACL reads) and `\Device\HarddiskVolumeN` is resolved through the *parsing* host's drive map. Parsing on a different machine describes that machine, not the traced one.
+- **Unmapped volumes are skipped, never guessed.** `ParseEtwTrace` / `NativeTrace` drop events whose volume is absent from the local drive map and report them at the end, instead of silently remapping them to `C:` (which would attach ACL verdicts to the wrong disk).
+- **Locale-safe principals.** `SYSTEM`, `LOCAL SERVICE` and `NETWORK SERVICE` are recognised by SID, by their English names, and by the localised names translated from their well-known SIDs — so a German/French/Japanese trace is not misread as "not privileged".
+- **System paths come from the environment.** `%SystemRoot%` / `$env:SystemRoot` replaces hardcoded `C:\Windows`, and default capture/parse outputs go to `$env:TEMP`, not `C:\Temp`.
+- **Profile assumptions are heuristic.** `%USERPROFILE%`-style paths are matched by pattern for severity heuristics only; relocated profiles or redirected `ProgramData` can change a verdict, so treat `IsUserOnlyConsumer` / own-profile filters as heuristics rather than facts.
+- **Volume mapping at capture time.** If you capture with the ETW path, keep the generated `NativeWritablePaths.csv` with its `\Device\HarddiskVolumeN` mapping intact (the parser rebuilds it from `QueryDosDevice`), or re-capture on the target host.
+
 ## Agent-Driven Local Workflow (no UI / no Gemini)
 
 Point a terminal agent (Claude Code, Antigravity) at the parsing skill:
@@ -89,7 +100,7 @@ After the report is produced, the agent-driven workflow can run the optional `sk
 - **Asks for explicit confirmation** before doing anything (the skill is hard-gated; nothing happens without `-Confirmed` and a snapshot reference).
 - **Stages `Execution_Lead_N\` workspaces** under the project root, each with a `manifest.json` carrying the lead record, the matched research prompt, the snapshot ID, and the GUI-driver choice. A research subagent then reads the prompt verbatim and produces the per-lead deliverables (`VERDICT_*.txt`, `Setup/Reproduce/Restore_LeadN.ps1`, `Evidence_LeadN.txt`, proof artefact).
 
-> **WARNING — destructive workflow.** The research prompts plant junctions / OM symlinks / REG_LINKs / oplocks, attach debuggers, can disable AV, and (for the kernel prompt) load test-signed drivers that may BSOD. **Do not run on a production host.** The trace can be captured on any machine, but the research must run on a **snapshotted Windows VM** with a known-good revert point — ideally not the same host the trace originated from. If it must be the same host, that host MUST itself be a snapshotted VM you control.
+> **WARNING — destructive workflow.** The research prompts plant junctions / OM symlinks / REG_LINKs / oplocks, attach debuggers, can disable AV, and (for the kernel prompt) load test-signed drivers that may BSOD. **Do not run on a production host.** The trace can be captured on any machine, but **parse it on that same host** (see [Portability](#portability)); the research must run on a **snapshotted Windows VM** with a known-good revert point — ideally not the same host the trace originated from. If it must be the same host, that host MUST itself be a snapshotted VM you control.
 
 ### GUI-driver MCPs (optional but recommended for secure-desktop work)
 

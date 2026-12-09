@@ -1,12 +1,12 @@
 # ProcmonAnalyzer: Master Research & Architecture Roadmap (Rev 4.0)
 
-This roadmap unifies the **Security Assumptions, Telemetry & MCP Architecture Roadmap** and the **Windows Permissions, ACLs & Subsystem Taxonomy Roadmap** into a single blueprint for evolving [ProcmonAnalyzer](file:///D:/Projects/ProcmonAnalyzer).
+This roadmap unifies the **Security Assumptions, Telemetry & MCP Architecture Roadmap** and the **Windows Permissions, ACLs & Subsystem Taxonomy Roadmap** into a single blueprint for evolving [ProcmonAnalyzer](.).
 
 ---
 
 ## 1. Architectural Overview & Pipeline Evolution (`Rev 3.3` → `Rev 4.0`)
 
-Currently, `ProcmonAnalyzer` operates a 3-stage funnel ([CaptureNativeTrace.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Capture-NativeTrace/scripts/CaptureNativeTrace.ps1) → [ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) → [AnalyzeExecutionLeads.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1)) that evaluates **File System** and **Registry** paths against three token perspectives (`LowPriv`, `MediumILAdmin`, `HighILAdmin`).
+Currently, `ProcmonAnalyzer` operates a 3-stage funnel ([CaptureNativeTrace.ps1](skills/Capture-NativeTrace/scripts/CaptureNativeTrace.ps1) → [ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) → [AnalyzeExecutionLeads.ps1](skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1)) that evaluates **File System** and **Registry** paths against three token perspectives (`LowPriv`, `MediumILAdmin`, `HighILAdmin`).
 
 ```mermaid
 flowchart LR
@@ -43,7 +43,7 @@ Both target software developers and our current heuristic engine make implicit s
 - **Why developers assume it's safe:** The privileged service passes `FILE_FLAG_OPEN_REPARSE_POINT` (or `FILE_OPEN_REPARSE_POINT`) when opening `C:\ProgramData\Vendor\Logs\SubDir\app.log`, assuming the kernel will not follow a junction or symlink.
 - **Why that assumption fails:** `FILE_OPEN_REPARSE_POINT` **only inhibits reparse behavior on the final path component (`app.log`)**. The NT Object Manager and I/O Manager still transparently traverse junctions and Object Manager symlinks on **every intermediate parent directory** (`Vendor\`, `Logs\`, `SubDir\`).
 - **How our analyzer currently misses it:**
-  - In [ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) and [AnalyzeExecutionLeads.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1), if `AllOpenReparsePoint = $true` on the leaf path, the analyzer demotes the lead to the cognitive queue (`OpenReparsePoint_AlwaysSet`) as "mitigated."
+  - In [ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) and [AnalyzeExecutionLeads.ps1](skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1), if `AllOpenReparsePoint = $true` on the leaf path, the analyzer demotes the lead to the cognitive queue (`OpenReparsePoint_AlwaysSet`) as "mitigated."
   - **The Fix / New Lead Class (`Parent_Directory_Reparse_Bypass`):** Walk the ancestor chain of every privileged open. Even if `AllOpenReparsePoint = $true` on `C:\ProgramData\Vendor\Logs\SubDir\app.log`, if a non-admin can delete/rename or create `SubDir` (or `Logs`) and replace that **ancestor directory** with a junction to `\RPC Control`, the leaf's `FILE_OPEN_REPARSE_POINT` flag is completely bypassed.
 
 ### 2.2 Assumption: *"Verifying a binary's Authenticode signature before `LoadLibrary` / `CreateProcess` prevents tampering"*
@@ -61,7 +61,7 @@ Both target software developers and our current heuristic engine make implicit s
 - **Why developers assume it's safe:** A SYSTEM maintenance service deletes old `.tmp` / `.log` / `.etl` files in a writable directory (`DeleteFileW` / `RemoveDirectoryW` / `FILE_FLAG_DELETE_ON_CLOSE`).
 - **Why that assumption fails:** Arbitrary file/folder deletion as SYSTEM is a **first-class LPE primitive** on Windows via the standard **`C:\Config.Msi` rollback chain** (redirecting a folder/file delete via `QueryDirectory` oplock + junction + `\RPC Control` symlink to delete `C:\Config.Msi::$INDEX_ALLOCATION`, recreating `C:\Config.Msi` with a weak DACL, and planting an `.rbs`/`.rbf` rollback script triggered by `msiexec`).
 - **How our analyzer currently misses it:**
-  - `Get-OperationDirection` in [AnalyzeExecutionLeads.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1#L71-L106) merges `SetDispositionInformationFile` / `SetDispositionInformationEx` into generic `"Write"` (`Rule 6: Oplock_ArbitraryWrite`), and ignores `Options: Delete On Close` and `Desired Access: Delete` inside `CreateFile`.
+  - `Get-OperationDirection` in [AnalyzeExecutionLeads.ps1](skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1#L71-L106) merges `SetDispositionInformationFile` / `SetDispositionInformationEx` into generic `"Write"` (`Rule 6: Oplock_ArbitraryWrite`), and ignores `Options: Delete On Close` and `Desired Access: Delete` inside `CreateFile`.
   - **The Fix / New Lead Class (`Arbitrary_Delete_ConfigMsi_LPE`):** Explicitly parse `Desired Access: Delete`, `Options: Delete On Close`, and `SetDispositionInformationFile` / `SetDispositionInformationEx` into a dedicated `Delete` operation direction and `Arbitrary_Delete_ConfigMsi_LPE` primitive.
 
 ### 2.5 Assumption: *"Setting ACLs (`SetSecurityFile` / `icacls`) on a file inside an app directory only modifies that app file"*
@@ -95,18 +95,18 @@ Both target software developers and our current heuristic engine make implicit s
 
 ## 3. Critical Blind Spots in Already-Collected Domains (File, Registry, Pipes & Perspectives)
 
-Before adding a single new ETW provider, the existing parser ([ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1)) drops high-value leads inside the File, Registry, and Named Pipe data it already ingests:
+Before adding a single new ETW provider, the existing parser ([ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1)) drops high-value leads inside the File, Registry, and Named Pipe data it already ingests:
 
-1. **Narrow Access Mask (`0x6` Only) in `Invoke-DaclEvaluation` ([ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L622-L623))**:
+1. **Narrow Access Mask (`0x6` Only) in `Invoke-DaclEvaluation` ([ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L622-L623))**:
    - Currently, the parser only tests `WriteData | AppendData` (`0x6` for FS) and `SetValue | CreateSubKey` (`0x6` for Registry).
    - **Missed Primitive — `WRITE_DAC` (`0x00040000`) & `WRITE_OWNER` (`0x00080000`)**: A principal with zero `0x6` write bits can still have `WriteDacl` or `WriteOwner` (or be the `Owner` in `$acl.Owner`, which implicitly grants `WRITE_DAC` unless restricted by an explicit `S-1-3-4` `OWNER_RIGHTS` ACE).
-   - **Missed Primitive — Delete + Recreate (`DELETE` `0x00010000` on File + `FILE_ADD_FILE` `0x0002` on Parent, or `FILE_DELETE_CHILD` `0x0040` on Parent) & Full Ancestor Walk**: At [ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L920-L950), if `[System.IO.File]::Exists($TargetPath)` is true, the parser checks *only* the leaf file's DACL. In Windows:
+   - **Missed Primitive — Delete + Recreate (`DELETE` `0x00010000` on File + `FILE_ADD_FILE` `0x0002` on Parent, or `FILE_DELETE_CHILD` `0x0040` on Parent) & Full Ancestor Walk**: At [ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L920-L950), if `[System.IO.File]::Exists($TargetPath)` is true, the parser checks *only* the leaf file's DACL. In Windows:
      - If a low-priv user lacks `WriteData` on `C:\ProgramData\Vendor\app.dll`, but has `DELETE` on the file (or `FILE_DELETE_CHILD` `0x40` on `C:\ProgramData\Vendor\`) plus `CreateFiles` (`0x2`) on the directory, they can delete or rename-away the root-owned file and plant a malicious replacement!
      - Furthermore, if *any* ancestor directory (`C:\ProgramData\Vendor\SubDir`) is modifiable/deletable by a low-priv user, the user can rename or junction-swap the entire ancestor folder even when the leaf file is locked down to `SYSTEM:(F)`.
    - **Missed Primitive — `KEY_CREATE_LINK` (`0x0020`) on Registry Keys**: Planting a `REG_LINK` (`Registry_Coercion`, Rule 10) requires `KEY_CREATE_LINK` (`0x0020`) + `KEY_SET_VALUE` (`0x0002`).
    - **Missed Primitive — `FILE_WRITE_ATTRIBUTES` (`0x0100`)**: Required for timestamp/attribute manipulation and involved in certain reparse/oplock state transitions.
 
-2. **Named Pipes Hardcoded as Writable ([ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L912-L925))**:
+2. **Named Pipes Hardcoded as Writable ([ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L912-L925))**:
    - Every `\\.\pipe\*` path is currently stamped `WritableByLowPriv = $true` (`AclSource = "named-pipe-namespace"`).
    - This conflates two completely different primitives:
      - **Unbound Pipe (`Result = NAME NOT FOUND`)**: True server-plant candidate (governed by `\Device\NamedPipe\` granting `FILE_CREATE_PIPE_INSTANCE`).
@@ -114,7 +114,7 @@ Before adding a single new ETW provider, the existing parser ([ParseProcmonTrace
        - **`FILE_CREATE_PIPE_INSTANCE` (`0x0004`) granted to LowPriv on an active SYSTEM pipe**: Allows a low-priv attacker to spin up a secondary server instance of a live SYSTEM pipe and hijack the next connecting client (`Pipe_Instance_Squat`).
        - **`FILE_WRITE_DATA` (`0x0002`) granted to LowPriv**: The attacker cannot squat the server, *but* can connect as a client and send arbitrary IPC/RPC payloads to the privileged pipe server (`Pipe_Client_IPC_Sink`).
 
-3. **Path-Heuristic Integrity Labels vs. Real Mandatory Labels ([ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L658-L672))**:
+3. **Path-Heuristic Integrity Labels vs. Real Mandatory Labels ([ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L658-L672))**:
    - While reading *audit* ACEs (`SACL_SECURITY_INFORMATION`) requires `SeSecurityPrivilege`, reading the **Mandatory Integrity Label** via `advapi32!GetNamedSecurityInfoW` with `LABEL_SECURITY_INFORMATION` (`0x00000010`) **does NOT require any special privilege**!
    - Querying `LABEL_SECURITY_INFORMATION` directly reveals:
      - Explicit `Low` (`S-1-16-4096`), `Medium` (`S-1-16-8192`), `High` (`S-1-16-12288`), or `System` (`S-1-16-16384`) integrity labels on custom vendor folders (`C:\ProgramData\...`) that the path heuristic misses.
@@ -140,7 +140,7 @@ Privileged file/registry operations in Procmon traces (`svchost.exe`, `spoolsv.e
 | **RPC Security Callback (`RPC_IF_CALLBACK_FN`)** | Function pointer inside service DLL/EXE | Static/dynamic inspection of callback: Does it check caller SID? Does it call `RpcImpersonateClient`? | **High-value bug class**: (1) Callback missing entirely; (2) Handler executes file/reg ops as **Pure SYSTEM** without calling `RpcImpersonateClient`; (3) Handler calls `RpcImpersonateClient` *without checking the return code* (can be forced to fail via `Anonymous` token level, falling back to SYSTEM!). |
 
 **How to correlate with Procmon traces:**
-- Add `Microsoft-Windows-RPC` (`{6ad52b32-d609-4be9-ae07-ce8dae937e39}`) to [CaptureNativeTrace.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Capture-NativeTrace/scripts/CaptureNativeTrace.ps1).
+- Add `Microsoft-Windows-RPC` (`{6ad52b32-d609-4be9-ae07-ce8dae937e39}`) to [CaptureNativeTrace.ps1](skills/Capture-NativeTrace/scripts/CaptureNativeTrace.ps1).
 - When a privileged process performs a file/registry operation at timestamp $T$ on thread `TID`, look up the active `RpcServerCall` event on `(PID, TID)` immediately preceding $T$ to extract the exact **`InterfaceUuid` + `OpNum`** that caused the I/O!
 
 ---
@@ -188,7 +188,7 @@ Procmon traces `Process Start` and `Process Create`, but ignores the **Kernel Ob
 
 ### 4.E Services (SCM), Scheduled Tasks & Trigger Surfaces
 
-In [AnalyzeExecutionLeads.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1), many `Binary_Plant_HighPriv`, `Config_Poison`, and `Service_BinaryPath` leads require **triggering or restarting** a privileged consumer.
+In [AnalyzeExecutionLeads.ps1](skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1), many `Binary_Plant_HighPriv`, `Config_Poison`, and `Service_BinaryPath` leads require **triggering or restarting** a privileged consumer.
 
 | Permission Structure | Location | Specific Bits / Triggers | Research Leads Surfaced |
 |---|---|---|---|
@@ -212,7 +212,7 @@ In [AnalyzeExecutionLeads.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Analyz
    - **Access Bits**: `WNF_STATE_READ` (`0x1`), `WNF_STATE_WRITE` (`0x2`).
    - Allows LowPriv processes to broadcast arbitrary state buffers (`NtUpdateWnfStateData`) to SYSTEM subscribers.
 4. **Kernel Driver Device Objects (`\Device\*` and `\GLOBAL??\*`)**:
-   - **Current Gap**: [ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L180-L235) strips or skips `\Device\*` paths unless they are `\Device\HarddiskVolume*` or `\Device\NamedPipe*`.
+   - **Current Gap**: [ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L180-L235) strips or skips `\Device\*` paths unless they are `\Device\HarddiskVolume*` or `\Device\NamedPipe*`.
    - **Access Bits & Flags**:
      - Device DACL granting `FILE_READ_DATA` (`0x1`), `FILE_WRITE_DATA` (`0x2`), or even `SYNCHRONIZE` / `0` access (because IOCTLs encoded with `FILE_ANY_ACCESS` (`0`) can be sent on *any* valid handle returned by `CreateFile`!).
      - **`FILE_DEVICE_SECURE_OPEN` (`0x00000100`) missing in `_DEVICE_OBJECT->Characteristics`**: If a driver omits `FILE_DEVICE_SECURE_OPEN`, opening `\Device\VulnDriver\foo` **bypasses the `\Device\VulnDriver` DACL check entirely** in the I/O Manager!
@@ -231,7 +231,7 @@ In [AnalyzeExecutionLeads.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Analyz
 
 ## 5. Missing Data in Trace Collections (Procmon & ETW Telemetry Upgrades)
 
-Right now, [ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) only ingests 8 columns (`Time of Day`, `Process Name`, `PID`, `Operation`, `Path`, `Result`, `Detail`, `Integrity` / `Impersonating`) and collapses all events per path into a single representative event. Here is what we should extract next:
+Right now, [ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) only ingests 8 columns (`Time of Day`, `Process Name`, `PID`, `Operation`, `Path`, `Result`, `Detail`, `Integrity` / `Impersonating`) and collapses all events per path into a single representative event. Here is what we should extract next:
 
 | Missing Data Source / Field | Where It Lives | Why It Unlocks More Leads |
 |---|---|---|
@@ -267,7 +267,7 @@ When `AnalyzeExecutionLeads.ps1` flags a lead, the research agent currently has 
   - Ideal when a human researcher has IDA Pro open alongside the agent: supports live write-back annotations (`rename`, `set_comments`, type declarations) so the agent documents the vulnerability call chain directly inside the researcher's open `.i64` database.
 
 ### 6.2 Usermode Windows UI Interaction MCPs (Pairing with `SystemAccessMCP`)
-In [skills/Research-Lead/SKILL.md](file:///D:/Projects/ProcmonAnalyzer/skills/Research-Lead/SKILL.md), `SystemAccessMCP` (`HostHyperV` + `GuestDesktop`) is the primary GUI driver. While `HostHyperV` is essential for the **Secure Desktop** (`consent.exe`, Winlogon, UAC prompts), driving complex **usermode desktop applications** (clicking through multi-tab vendor EDR/VPN settings UIs, triggering "Export Diagnostics" dialogs, or interacting with MMC/WinUI/WPF controls) via raw pixel screenshots + mouse coordinates is slow and brittle.
+In [skills/Research-Lead/SKILL.md](skills/Research-Lead/SKILL.md), `SystemAccessMCP` (`HostHyperV` + `GuestDesktop`) is the primary GUI driver. While `HostHyperV` is essential for the **Secure Desktop** (`consent.exe`, Winlogon, UAC prompts), driving complex **usermode desktop applications** (clicking through multi-tab vendor EDR/VPN settings UIs, triggering "Export Diagnostics" dialogs, or interacting with MMC/WinUI/WPF controls) via raw pixel screenshots + mouse coordinates is slow and brittle.
 
 - **Recommended Three-Tier UI Architecture:**
   1. **Tier 1 — In-Guest Accessibility / UI Automation (UIA) MCP (Default for Usermode Apps):**
@@ -331,11 +331,11 @@ Even an elevated Administrator with `SeDebugPrivilege` hits **three hard OS kern
 > [!IMPORTANT]
 > **Why User-Mode Tooling Hits a Wall:**
 > 1. **PPL (Protected Process Light) Memory Stripping**: User-mode tools (`NtApiDotNet`, `OleViewDotNet`, `RpcView`) cannot open `PROCESS_VM_READ` handles to PPL processes (`services.exe`, `lsass.exe`, `csrss.exe`, `smss.exe`, `MsMpEng.exe`, `WerFaultSecure.exe`). Thus, you cannot read their in-memory RPC interface tables, RPC security callbacks, or runtime `CoInitializeSecurity` descriptors from user mode.
-> 2. **DACL Read Denials (`exact-file-denied` / `registry-denied`)**: When an object's DACL denies `READ_CONTROL` to the scanner, `Get-Acl` fails ([ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L1014)).
+> 2. **DACL Read Denials (`exact-file-denied` / `registry-denied`)**: When an object's DACL denies `READ_CONTROL` to the scanner, `Get-Acl` fails ([ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1#L1014)).
 > 3. **Missing Kernel Callbacks in Procmon (`PROCMON24.SYS`)**: Procmon only hooks File (`FltRegisterFilter`), Registry (`CmRegisterCallbackEx`), and Process/Thread creation. It does **not** capture `OpenProcess`/`OpenThread` access checks, `Section`/`Mutant`/`Event`/`SymbolicLink` opens with caller impersonation context, or `_DEVICE_OBJECT` flags (`FILE_DEVICE_SECURE_OPEN`).
 
 #### Proposed Custom Driver Architecture (`ProcmonSecDrv.sys`)
-Since `ProcmonAnalyzer`'s research workflow already targets a **snapshotted Windows test VM** where `bcdedit /set testsigning on` is supported ([AdminToSystemKernel_Research_Prompt.md](file:///D:/Projects/ProcmonAnalyzer/AdminToSystemKernel_Research_Prompt.md#L22-L23)), a lightweight KMDF/WDM research driver unlocks 100% visibility:
+Since `ProcmonAnalyzer`'s research workflow already targets a **snapshotted Windows test VM** where `bcdedit /set testsigning on` is supported ([AdminToSystemKernel_Research_Prompt.md](AdminToSystemKernel_Research_Prompt.md#L22-L23)), a lightweight KMDF/WDM research driver unlocks 100% visibility:
 
 ```mermaid
 flowchart TD
@@ -398,17 +398,17 @@ flowchart TD
 ### 8.2 Phased Implementation Order
 
 1. **Phase 1 — Deep Parser & Static ACL Engine Upgrade (`Rev 3.4`, 100% Read-Only, Zero External Deps):**
-   - Expand `Invoke-DaclEvaluation` & `Get-PathWritability` in [ParseProcmonTraceTestWritablePaths.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) with:
+   - Expand `Invoke-DaclEvaluation` & `Get-PathWritability` in [ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteables/scripts/ParseProcmonTraceTestWritablePaths.ps1) with:
      - Full ancestor directory walk (`FILE_DELETE_CHILD` `0x40` + parent junction-replaceability even when the leaf exists and is root-owned).
      - Extended access masks (`WRITE_DAC`, `WRITE_OWNER`, implicit `Owner`, `DELETE`, `KEY_CREATE_LINK`).
      - Live Named Pipe DACL queries (`FILE_CREATE_PIPE_INSTANCE` vs `FILE_WRITE_DATA`).
      - Real Mandatory Integrity Labels via `advapi32!GetNamedSecurityInfoW` (`LABEL_SECURITY_INFORMATION` `0x10`).
      - `WritableByAppContainer` (`S-1-15-2-1` / `S-1-15-2-2`) and `S-1-5-80-*` Service SID tracking.
      - Granular `Detail` extraction (`Desired Access`, `Disposition`, `ShareMode`, `Delete On Close`, `Open For Backup`, Registry `Data:` paths) + `Process Create` (`Command Line`, `Parent PID`, `Session ID`) + per-`(PID, TID)` sequence tracking.
-   - Add the corresponding Phase 1 `ExploitPrimitive` rules to [AnalyzeExecutionLeads.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1).
+   - Add the corresponding Phase 1 `ExploitPrimitive` rules to [AnalyzeExecutionLeads.ps1](skills/Analyze-ExecutionLeads/scripts/AnalyzeExecutionLeads.ps1).
 2. **Phase 2 — Native Subsystem Permission Auditors & ETW Correlation (`Rev 3.5`, Zero External Deps):**
    - Build `Enrich-SystemPermissions.ps1` (100% read-only) to audit Service SDs + `TriggerInfo`, `TaskCache` SDs, DCOM `LaunchPermission`/`AccessPermission`/`Elevation`, WMI Namespace SDs + `__Win32Provider` `HostingModel`, UIPI High-IL `HWND`s, and `SystemExtendedHandleInformation` leaked handles.
-   - Add `Microsoft-Windows-RPC`, `Microsoft-Windows-COMRuntime`, `Microsoft-Windows-WMI-Activity`, and `Microsoft-Windows-Kernel-Object` providers to [CaptureNativeTrace.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Capture-NativeTrace/scripts/CaptureNativeTrace.ps1) and correlate by `(PID, TID)` in [ParseEtwTrace.ps1](file:///D:/Projects/ProcmonAnalyzer/skills/Parse-NativeTrace/scripts/ParseEtwTrace.ps1).
+   - Add `Microsoft-Windows-RPC`, `Microsoft-Windows-COMRuntime`, `Microsoft-Windows-WMI-Activity`, and `Microsoft-Windows-Kernel-Object` providers to [CaptureNativeTrace.ps1](skills/Capture-NativeTrace/scripts/CaptureNativeTrace.ps1) and correlate by `(PID, TID)` in [ParseEtwTrace.ps1](skills/Parse-NativeTrace/scripts/ParseEtwTrace.ps1).
 3. **Phase 3 — MCP Integration & `Verify-LeadStatically` Skill (`Rev 3.6`):**
    - Add the `Verify-LeadStatically` skill integrating **Official Hex-Rays IDA MCP (`ida-mcp`)**, `NtObjectManager`/`NtApiDotNet`, and `OleViewDotNet`.
    - Update `Research-Lead` and the research prompts to integrate `Windows-MCP` / `uiautomation-mcp` (Tier 1 usermode UI), `SystemAccessMCP` (Tier 2 Secure Desktop), Chrome DevTools MCP (Tier 3 WebView2/Electron), and **Official WinDbg MCP (TTD)**.

@@ -30,3 +30,10 @@ ui_uploads/
 *.obj
 *.pdb
 *.cer
+
+# Host-specific recon artifacts (never commit)
+7b39ef3-leads.md
+ROGLiveService-LPE-leads.md
+verified-leads/
+183723319.png
+test_upload.js

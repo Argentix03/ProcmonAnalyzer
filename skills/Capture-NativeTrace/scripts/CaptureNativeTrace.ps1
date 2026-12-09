@@ -2,7 +2,7 @@ param(
     [switch]$Start,
     [switch]$Stop,
     [string]$TraceName = "NativeRedTeamTrace",
-    [string]$OutputPath = "C:\Temp\RawTrace.etl"
+    [string]$OutputPath = (Join-Path $env:TEMP 'RawTrace.etl')
 )
 
 if (-not $Start -and -not $Stop) {

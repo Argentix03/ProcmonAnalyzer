@@ -1,28 +1,35 @@
-# Portability TODO — host-specific leaks (audit 2026-11-14)
+# Portability TODO — host-specific leaks
 
-Things that are accidentally specific to the dev machine instead of generic for any Windows host.
+Audit opened 2026-11-14; **updated 2026-12-09** (most items resolved — see status markers).
+Guiding rule: the tool must describe *any* Windows host; the dev host's traces/devices are test data only.
 
-## 1. Host-specific artifacts committed to git
-- [ ] `7b39ef3-leads.md` — real leads report from the dev host (driver SDDLs, scheduled tasks incl. stray `\Microsoft\Windows\AppxDeploymentClient\MyTaskName -> C:\Path\To\YourApp.exe`). Committed in `9bec9ca`; contradicts `.gitignore` "keep host-specific recon off public history". `git rm --cached` + consider history rewrite if public.
-- [ ] `TestTrace.etl` — still tracked despite `*.etl` ignore rule.
-- [ ] `183723319.png` — unreferenced stray screenshot.
-- [ ] `test_upload.js` — needs a local `ShortDLLTrace.CSV` not in repo; hardcodes `localhost:3000`.
-- [ ] `ROADMAP.md` — ~20 `file:///D:/Projects/ProcmonAnalyzer/...` links; make them relative.
+## 1. Host-specific artifacts committed to git — RESOLVED (staged)
+
+- [x] `7b39ef3-leads.md` — untracked (`git rm --cached`) and gitignored; file kept on disk.
+- [x] `TestTrace.etl` — untracked; `*.etl` was already ignored.
+- [x] `183723319.png` — untracked and gitignored.
+- [x] `test_upload.js` — untracked and gitignored (still requires a local CSV + hardcodes `localhost:3000`).
+- [x] `ROADMAP.md` — all `file:///D:/Projects/ProcmonAnalyzer/...` links converted to repo-relative paths (54 links); same for `windows_permissions_analysis_roadmap.md` (23 links).
+- [ ] **History rewrite** — the files above still exist in past commits. A `git filter-repo`/BFG rewrite + force-push is required if the repo must be clean retroactively; deliberately **not** done here (destructive, rewrites public history).
 
 ## 2. Code assumptions that break on other hosts
-- [ ] **Unmapped volume -> `C:` fallback**: `skills/Parse-NativeTrace/scripts/ParseEtwTrace.ps1:196`, `ui/public/NativeTrace.ps1:320` rewrite any `\Device\HarddiskVolumeN` missing from the drive map to `C:\...` even when the map is populated -> wrong ACL target. Leave unresolved / flag instead.
-  - `ParseProcmonTraceTestWritablePaths.ps1:340, 1159` only fall back when map is empty (safer, still an assumption).
-- [ ] `skills/Enrich-SystemPermissions/scripts/EnrichSystemPermissions.ps1:946, 1025` hardcode `C:\Windows\System32\Tasks`; line 905 correctly uses `$env:SystemRoot`.
-- [ ] Defaults `C:\Temp\...` in `CaptureNativeTrace.ps1:5`, `ParseEtwTrace.ps1:2-3` -> use `$env:TEMP` or repo-relative.
-- [ ] **Localized account names**: `ParseProcmonTraceTestWritablePaths.ps1:591-593` string-compares `NT AUTHORITY\SYSTEM` / `LOCAL SERVICE` / `NETWORK SERVICE`. Procmon resolves names in the OS locale (e.g. `NT-AUTORITÄT\SYSTEM`) -> SYSTEM impersonation misclassified on non-English Windows. Compare SIDs or the post-backslash token.
-  - `EnrichSystemPermissions.ps1:709` same pattern, lower risk (service ObjectName is usually stored in English).
-- [ ] Default profile layout assumed (`X:\Users\<name>\...`): `AnalyzeExecutionLeads.ps1:1643`, `ParseProcmonTraceTestWritablePaths.ps1:509, 862-863, 1813-1814`. Relocated profiles / redirected ProgramData misclassify. Probably document rather than fix.
 
-## 3. Undocumented same-host requirement
-- [ ] `README.md:92` says "the trace can be captured on any machine", but the parse stage does **live** `Get-Acl` and builds the `HarddiskVolumeN -> letter` map on whatever host runs it. Capture on A + parse on B = ACL verdicts describe B and volume numbers may point at different disks. Either document "parse on the traced host" or snapshot drive map + ACLs at capture time.
+- [x] **Unmapped volume -> `C:` fallback**: `skills/Parse-NativeTrace/scripts/ParseEtwTrace.ps1` and `ui/public/NativeTrace.ps1` now **skip** an event whose `\Device\HarddiskVolumeN` is absent from the local drive map, count it, and warn at the end (with the missing volume list). They no longer fabricate `C:\...` when the map is populated. When the map is completely empty they warn up front and skip.
+  - `ParseProcmonTraceTestWritablePaths.ps1` `NormalizePath`/`ConvertTo-NormalizedDisplayPath` still fall back to `C:` **only when the map is empty** — accepted (documented in README › Portability).
+- [x] `skills/Enrich-SystemPermissions/scripts/EnrichSystemPermissions.ps1` hardcoded `C:\Windows\System32\Tasks`: already used `$env:SystemRoot` (the 946/1025 note was stale); the remaining hardcoded `^c:\windows\...` task-binary regex now derives from `%SystemRoot%` (`$script:_systemRootRegex`).
+- [x] Defaults `C:\Temp\...` -> `$env:TEMP`: `CaptureNativeTrace.ps1`, `ParseEtwTrace.ps1` (`EtlPath`/`OutputPath`).
+- [x] **Localized account names**: `NT AUTHORITY\SYSTEM` / `LOCAL SERVICE` / `NETWORK SERVICE` are now matched by (a) well-known SID, (b) English spelling, (c) the **localised** spelling translated from `S-1-5-18/19/20` on the parsing host, (d) the post-backslash token. Implemented in `ParseProcmonTraceTestWritablePaths.ps1` (`IsPrivilegedAccountName`, applied to both the `Impersonating` column and the `Detail` `Impersonating:` field) and in `EnrichSystemPermissions.ps1` (`Test-PrivilegedAccountName`, used for service `ObjectName`, task `<UserId>`, DCOM `RunAs`).
+- [ ] Default profile layout assumed (`X:\Users\<name>\...`): `AnalyzeExecutionLeads.ps1:1643`, `ParseProcmonTraceTestWritablePaths.ps1:509, 862-863, 1813-1814` — accepted as a **documented heuristic** (README › Portability); relocated profiles can change severity, not correctness of the ACL verdict.
+- [ ] `driver/ProcmonSecDrv/Build-ProcmonSecDrv.ps1` probes fixed VS 2022/2019 install paths and `C:\Program Files (x86)\Windows Kits\10`; these are legitimate install-location candidates, but the Kits root should prefer `$env:ProgramFiles(x86)`.
+
+## 3. Undocumented same-host requirement — RESOLVED (documented)
+
+- [x] `README.md` previously implied "capture anywhere, parse anywhere". Added a **Portability** section stating: parse on the host that produced the trace (live ACL evaluation + drive map), unmapped volumes are skipped (never guessed), locale-safe principals, environment-derived system paths, profile heuristics caveat, and the volume-map-at-capture-time note. The destructive-research warning now also says "parse it on that same host".
 
 ## Fine as-is (checked)
+
 - `Test-Analyzer.ps1` synthetic `C:\Users\Alice\...` fixtures.
 - Procmon CSV headers / result strings (Procmon isn't localized); tracerpt provider names.
 - Rule logic uses well-known SIDs, not group names; no vendor-specific tailoring in rules.
 - UI server resolves script paths relative to `__dirname`.
+- `ui/public/NativeTrace.ps1` defaults to `$PSScriptRoot` (portable when downloaded next to the trace).

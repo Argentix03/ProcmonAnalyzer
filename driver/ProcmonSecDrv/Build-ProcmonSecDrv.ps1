@@ -34,12 +34,12 @@ if (Test-Path $vswhere) {
     $vsPaths = @(& $vswhere -all -property installationPath)
 }
 $vsPaths += @(
-    "C:\Program Files\Microsoft Visual Studio\2022\Community",
-    "C:\Program Files\Microsoft Visual Studio\2022\Professional",
-    "C:\Program Files\Microsoft Visual Studio\2022\Enterprise",
-    "C:\Program Files\Microsoft Visual Studio\2022\BuildTools",
-    "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community",
-    "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools"
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\Community",
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\Professional",
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise",
+    "$env:ProgramFiles\Microsoft Visual Studio\2022\BuildTools",
+    "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2019\Community",
+    "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2019\BuildTools"
 )
 
 foreach ($vp in ($vsPaths | Select-Object -Unique)) {
@@ -60,8 +60,11 @@ $msvcRoot   = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $msvcBi
 $msvcIncDir = Join-Path $msvcRoot "include"
 $linkExe    = Join-Path $msvcBinDir "link.exe"
 
-# 2. Locate WDK km headers and ntoskrnl.lib
-$kitsRoot = "C:\Program Files (x86)\Windows Kits\10"
+# 2. Locate WDK km headers and ntoskrnl.lib (kits root follows the host's Program Files location)
+$kitsRoot = Join-Path "${env:ProgramFiles(x86)}" 'Windows Kits\10'
+if (-not (Test-Path "$kitsRoot\Include")) {
+    $kitsRoot = Join-Path "$env:ProgramFiles" 'Windows Kits\10'
+}
 $ntddkFile = Get-ChildItem -Path "$kitsRoot\Include\*\km\ntddk.h" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $ntddkFile) {
     throw "WDK kernel headers (km\ntddk.h) not found under $kitsRoot\Include."

@@ -1,4 +1,4 @@
-﻿param (
+param (
     [Parameter(Mandatory=$false)]
     [string]$CsvPath = ".\NativeWritablePaths.csv",
     [Parameter(Mandatory=$false)]
@@ -444,6 +444,44 @@ namespace Win32DeviceMap {
             return "Read";
         }
 
+        // Locale-safe privileged-account detection. A trace may come from a host whose OS
+        // language differs from the parsing host, and Procmon resolves account names in the
+        // source OS locale (e.g. "NT-AUTORIT\u00c4T\\SYSTEM"). Match the SID form, the well-known
+        // English names, and the current OS's localised names (translated from the well-known SIDs).
+        static readonly HashSet<string> PrivilegedAccountNames = BuildPrivilegedAccountNames();
+
+        static HashSet<string> BuildPrivilegedAccountNames() {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+                "SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE", "NT AUTHORITY"
+            };
+            foreach (var sidText in new[] { "S-1-5-18", "S-1-5-19", "S-1-5-20" }) {
+                try {
+                    var sid = new System.Security.Principal.SecurityIdentifier(sidText);
+                    string acct = sid.Translate(typeof(System.Security.Principal.NTAccount)).Value;
+                    if (!string.IsNullOrEmpty(acct)) {
+                        set.Add(acct);
+                        int cut = acct.LastIndexOf('\\');
+                        if (cut >= 0) set.Add(acct.Substring(cut + 1));
+                    }
+                } catch { }
+            }
+            return set;
+        }
+
+        // True for SYSTEM / LOCAL SERVICE / NETWORK SERVICE, their localised spellings,
+        // and their raw SID strings. Used to decide whether an "Impersonating:" principal
+        // is worth surfacing (a privileged impersonation is not an attacker-useful principal).
+        static bool IsPrivilegedAccountName(string name) {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            string n = name.Trim();
+            if (n.StartsWith("S-1-5-18", StringComparison.OrdinalIgnoreCase) ||
+                n.StartsWith("S-1-5-19", StringComparison.OrdinalIgnoreCase) ||
+                n.StartsWith("S-1-5-20", StringComparison.OrdinalIgnoreCase)) return true;
+            if (PrivilegedAccountNames.Contains(n)) return true;
+            int cut = n.LastIndexOf('\\');
+            return cut >= 0 && PrivilegedAccountNames.Contains(n.Substring(cut + 1));
+        }
+
         public static ParseSummary StreamAndAggregateCsv(string csvPath, string[] excludeProcs, IDictionary driveMap, string userSid, bool isAdminLatent) {
             var summary = new ParseSummary();
             var excludeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -581,6 +619,10 @@ namespace Win32DeviceMap {
                     string resStr   = (idxRes >= 0 && idxRes < fields.Count) ? fields[idxRes] : "";
                     string integStr = (idxInt >= 0 && idxInt < fields.Count) ? fields[idxInt].Trim() : "Unknown";
                     string impStr   = (idxImp >= 0 && idxImp < fields.Count) ? fields[idxImp].Trim() : "";
+                    // Procmon writes the impersonated principal in the SOURCE OS locale. Treat
+                    // SYSTEM / LOCAL SERVICE / NETWORK SERVICE (any locale, or raw SID) as
+                    // non-impersonating so the effective principal stays "Pure SYSTEM".
+                    if (IsPrivilegedAccountName(impStr)) impStr = "";
 
                     if (string.IsNullOrEmpty(integStr) || integStr.Equals("Unknown", StringComparison.OrdinalIgnoreCase)) {
                         if (detStr.IndexOf("Integrity:", StringComparison.OrdinalIgnoreCase) >= 0) {
@@ -598,9 +640,7 @@ namespace Win32DeviceMap {
                         var mImp = RxImpersonating.Match(detStr);
                         if (mImp.Success) {
                             string candImp = mImp.Groups[1].Value.Trim();
-                            if (!candImp.Equals(@"NT AUTHORITY\SYSTEM", StringComparison.OrdinalIgnoreCase) &&
-                                !candImp.Equals(@"NT AUTHORITY\LOCAL SERVICE", StringComparison.OrdinalIgnoreCase) &&
-                                !candImp.Equals(@"NT AUTHORITY\NETWORK SERVICE", StringComparison.OrdinalIgnoreCase)) {
+                            if (!IsPrivilegedAccountName(candImp)) {
                                 impStr = candImp;
                             }
                         }

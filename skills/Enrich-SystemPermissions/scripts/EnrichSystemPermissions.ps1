@@ -19,6 +19,41 @@ if (-not $Silent) {
     Write-Host "[*] Initiating Phase 2 Native Subsystem Permission Audit (100% Read-Only)..." -ForegroundColor Cyan
 }
 
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Locale-safe privileged-principal detection
+#  OS account names are localised (e.g. "NT-AUTORIT\u00c4T\\SYSTEM"), so never compare
+#  literal English strings. The set is built from the well-known SIDs on THIS host
+#  plus the English spellings (for traces/manifests captured on an English host).
+# ═══════════════════════════════════════════════════════════════════════════════
+$script:_privilegedAccountNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($n in @('SYSTEM','LOCAL SERVICE','NETWORK SERVICE','LocalSystem','NT AUTHORITY\SYSTEM','NT AUTHORITY\LocalService','NT AUTHORITY\NetworkService')) {
+    [void]$script:_privilegedAccountNames.Add($n)
+}
+foreach ($sidText in @('S-1-5-18','S-1-5-19','S-1-5-20')) {
+    try {
+        $acct = (New-Object System.Security.Principal.SecurityIdentifier($sidText)).Translate([System.Security.Principal.NTAccount]).Value
+        if (-not [string]::IsNullOrWhiteSpace($acct)) {
+            [void]$script:_privilegedAccountNames.Add($acct)
+            $cut = $acct.LastIndexOf('\')
+            if ($cut -ge 0) { [void]$script:_privilegedAccountNames.Add($acct.Substring($cut + 1)) }
+        }
+    } catch {}
+}
+$script:_privilegedAccountPattern = (@($script:_privilegedAccountNames) | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) }) -join '|'
+
+function Test-PrivilegedAccountName {
+    param([AllowNull()][string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $true }   # empty ObjectName => LocalSystem
+    $n = $Name.Trim()
+    if ($n -match '^(?i)S-1-5-(18|19|20)(-|$)') { return $true }
+    if ($script:_privilegedAccountNames.Contains($n)) { return $true }
+    $cut = $n.LastIndexOf('\')
+    return ($cut -ge 0 -and $script:_privilegedAccountNames.Contains($n.Substring($cut + 1)))
+}
+
+# Resolve the system-root prefix from the environment instead of assuming C:\Windows.
+$script:_systemRootRegex = '^' + [regex]::Escape(([System.Environment]::GetEnvironmentVariable('SystemRoot')).TrimEnd('\')) + '\\'
+
 $csharpSubsystemCode = @"
 using System;
 using System.Collections.Generic;
@@ -778,7 +813,7 @@ foreach ($svcKey in $svcItems) {
     }
 
     # Win32 Service (Type 0x10, 0x20, etc.)
-    $isPrivilegedSvc = ($objName -match "(?i)^(LocalSystem|NT AUTHORITY\\SYSTEM|NT AUTHORITY\\LocalService|NT AUTHORITY\\NetworkService)$") -or ([string]::IsNullOrWhiteSpace($objName))
+    $isPrivilegedSvc = (Test-PrivilegedAccountName $objName)
     $serviceDll = ""
     try {
         $paramKey = $svcKey.OpenSubKey("Parameters")
@@ -947,7 +982,7 @@ function Test-TaskActionBinaryControllableLowPriv {
         $exePath = ($s -split '\s+')[0].Trim('"')
     }
     if ([string]::IsNullOrWhiteSpace($exePath) -or $exePath -notmatch '^[a-zA-Z]:\\') { return $false }
-    if ($exePath -match '(?i)^c:\\windows\\(system32|syswow64|servicing|winsxs)\\') { return $false }
+    if ($exePath -match "(?i)$script:_systemRootRegex(system32|syswow64|servicing|winsxs)\\") { return $false }
 
     try {
         if ([System.IO.File]::Exists($exePath)) {
@@ -1035,7 +1070,7 @@ while ($taskStack.Count -gt 0) {
                     $xmlText = [System.IO.File]::ReadAllText($xmlFile)
                     # FP-2 & FP-3 Fix: Require an explicit privileged <UserId> (or Administrators <GroupId> S-1-5-32-544).
                     # Never treat <RunLevel>HighestAvailable</RunLevel> with a standard user <GroupId> (S-1-5-32-545 Users / S-1-5-4 Interactive) as privileged!
-                    if ($xmlText -match '(?i)<UserId>(S-1-5-18|S-1-5-19|S-1-5-20|SYSTEM|NT AUTHORITY\\SYSTEM|LOCAL SERVICE|NT AUTHORITY\\LocalService|NETWORK SERVICE|NT AUTHORITY\\NetworkService)</UserId>') {
+                    if ($xmlText -match "(?i)<UserId>\s*(S-1-5-(18|19|20)|$script:_privilegedAccountPattern)\s*</UserId>") {
                         $runsAsPriv = $true
                         $rawUid = $matches[1].Trim()
                         $taskPrincipal = if ($rawUid -match '(?i)19|LOCAL SERVICE') { "LocalService" } elseif ($rawUid -match '(?i)20|NETWORK SERVICE') { "NetworkService" } else { "System" }
@@ -1143,7 +1178,7 @@ if ($tasksAudit.Count -eq 0) {
                     $taskPrincipal = "User"
                     $taskIntegrity = "Medium"
                     # FP-2 & FP-3 Fix: Require an explicit privileged <UserId> (or Administrators <GroupId>)
-                    if ($xmlText -match '(?i)<UserId>(S-1-5-18|S-1-5-19|S-1-5-20|SYSTEM|NT AUTHORITY\\SYSTEM|LOCAL SERVICE|NT AUTHORITY\\LocalService|NETWORK SERVICE|NT AUTHORITY\\NetworkService)</UserId>') {
+                    if ($xmlText -match "(?i)<UserId>\s*(S-1-5-(18|19|20)|$script:_privilegedAccountPattern)\s*</UserId>") {
                         $runsAsPriv = $true
                         $rawUid = $matches[1].Trim()
                         $taskPrincipal = if ($rawUid -match '(?i)19|LOCAL SERVICE') { "LocalService" } elseif ($rawUid -match '(?i)20|NETWORK SERVICE') { "NetworkService" } else { "System" }
@@ -1271,7 +1306,7 @@ if (Test-Path $appIdRoot) {
             if ([string]::IsNullOrWhiteSpace($runAs) -and [string]::IsNullOrWhiteSpace($localSvc)) { continue }
 
             # FP-2 & FP-5 Fix: Distinguish SYSTEM/Service-backed DCOM targets from RunAs="Interactive User"
-            $isSystemBackedDcom = ($runAs -match "(?i)^(LocalSystem|NT AUTHORITY\\SYSTEM|NT AUTHORITY\\LocalService|NT AUTHORITY\\NetworkService)$")
+            $isSystemBackedDcom = (Test-PrivilegedAccountName $runAs)
             $dcomPrincipal = "InteractiveUser"
             $dcomIntegrity = "Medium"
             if (-not [string]::IsNullOrWhiteSpace($localSvc)) {
