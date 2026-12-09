@@ -134,22 +134,40 @@ if ($Start) {
         "Microsoft-Windows-WMI-Activity 0xffffffffffffffff 0xff"
         "Microsoft-Windows-Kernel-Object 0xffffffffffffffff 0xff"
     )
-    $Providers | Out-File $ManifestPath -Encoding ascii
-
-    Write-Host "[+] Binding Kernel & Subsystem Providers: File, Process, Auditing, Registry, RPC, COM, WMI, Object..."
-    # Use -p by provider NAME rather than -pf with a manifest: logman's -pf parser is picky
-    # about provider-file syntax and fails with "Element not found" on some builds, silently
-    # producing no ETL. -p accepts names or GUIDs and fails loudly, which we now check.
-    $logmanArgs = @('create', 'trace', $TraceName)
+    # Resolve each provider NAME to its GUID and skip providers this build does not expose.
+    # A single unknown name makes logman reject the whole manifest ("Element not found"), and
+    # multiple -p options are invalid ("Argument 'p' has been defined too many times"), so the
+    # manifest is written with resolved GUIDs and exactly one -pf is passed.
+    $manifestLines = New-Object System.Collections.Generic.List[string]
+    $skipped = New-Object System.Collections.Generic.List[string]
     foreach ($prov in $Providers) {
         $parts = $prov -split '\s+', 3
-        if ($parts.Count -eq 3) { $logmanArgs += @('-p', $parts[0], $parts[1], $parts[2]) }
+        $name = $parts[0]
+        $flags = if ($parts.Count -ge 2) { $parts[1] } else { '0xffffffffffffffff' }
+        $level = if ($parts.Count -ge 3) { $parts[2] } else { '0xff' }
+        $q = & logman.exe query providers $name 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0 -or $q -notmatch '(\{[0-9A-Fa-f-]{36}\})') {
+            [void]$skipped.Add($name)
+            continue
+        }
+        $manifestLines.Add("$($matches[1]) $flags $level")
     }
-    $logmanArgs += @('-o', "$OutputPath", '-ets')
-    & logman.exe @logmanArgs | Out-Null
+    if ($manifestLines.Count -eq 0) {
+        Write-Host "[!] ERROR: none of the configured ETW providers exist on this build. No trace will be captured." -ForegroundColor Red
+        exit 1
+    }
+    $manifestLines | Out-File $ManifestPath -Encoding ascii
+
+    Write-Host "[+] Binding Kernel & Subsystem Providers ($($manifestLines.Count) resolved$(if ($skipped.Count) { ", skipped: $($skipped -join ', ')" }))..." -ForegroundColor Gray
+    & logman.exe create trace $TraceName -pf "$ManifestPath" -o "$OutputPath" -ets | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] ERROR: logman failed to create the ETW session (exit $LASTEXITCODE). No trace will be captured." -ForegroundColor Red
-        Write-Host "    Try an elevated (Administrator) PowerShell, and verify with: logman query -ets" -ForegroundColor Yellow
+        Write-Host "    Run this command from an elevated (Administrator) PowerShell, then verify with: logman query -ets" -ForegroundColor Yellow
+        exit 1
+    }
+    $verify = & logman.exe query $TraceName -ets 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $verify -notmatch [regex]::Escape($TraceName)) {
+        Write-Host "[!] ERROR: session '$TraceName' was not found after creation." -ForegroundColor Red
         exit 1
     }
 
@@ -174,7 +192,14 @@ if ($Stop) {
     Write-Host "[+] Attempting to terminate trace '$TraceName'..." -ForegroundColor Cyan
     logman stop $TraceName -ets 2>$null | Out-Null
 
-    Write-Host "[+] Native ETW Socket Closed safely." -ForegroundColor Green
+    # Prove the capture actually happened instead of silently reporting success.
+    if (-not (Test-Path $OutputPath) -or (Get-Item $OutputPath -ErrorAction SilentlyContinue).Length -eq 0) {
+        Write-Host "[!] ERROR: no ETL was written to $OutputPath." -ForegroundColor Red
+        Write-Host "    The ETW session was most likely never created. Run -Start elevated and confirm:" -ForegroundColor Yellow
+        Write-Host "      logman query -ets | findstr $TraceName" -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host ("[+] ETL written: {0} ({1:N2} MB)" -f $OutputPath, ((Get-Item $OutputPath).Length / 1MB)) -ForegroundColor Green
 
     Write-Host "[+] Generating Hybrid Real-Time Process Snapshot..." -ForegroundColor Yellow
     $Snapshot = @{}

@@ -157,17 +157,23 @@ if ($Start) {
         "Microsoft-Windows-WMI-Activity 0xffffffffffffffff 0xff"
         "Microsoft-Windows-Kernel-Object 0xffffffffffffffff 0xff"
     )
-    $Providers | Out-File $ManifestPath -Encoding ascii
-
-    Write-Host "[+] Binding Kernel & Subsystem Providers..."
-    # Provider names via -p (robust); fail loudly instead of silently producing no ETL.
-    $logmanArgs = @('create', 'trace', $TraceName)
+    # Resolve provider names to GUIDs and skip providers this build does not expose.
+    $manifestLines = New-Object System.Collections.Generic.List[string]
+    $skipped = New-Object System.Collections.Generic.List[string]
     foreach ($prov in $Providers) {
         $parts = $prov -split '\s+', 3
-        if ($parts.Count -eq 3) { $logmanArgs += @('-p', $parts[0], $parts[1], $parts[2]) }
+        $name = $parts[0]
+        $flags = if ($parts.Count -ge 2) { $parts[1] } else { '0xffffffffffffffff' }
+        $level = if ($parts.Count -ge 3) { $parts[2] } else { '0xff' }
+        $q = & logman.exe query providers $name 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0 -or $q -notmatch '(\{[0-9A-Fa-f-]{36}\})') { [void]$skipped.Add($name); continue }
+        $manifestLines.Add("$($matches[1]) $flags $level")
     }
-    $logmanArgs += @('-o', "$EtlPath", '-ets')
-    & logman.exe @logmanArgs | Out-Null
+    if ($manifestLines.Count -eq 0) { Write-Host "[!] ERROR: no configured ETW providers exist on this build." -ForegroundColor Red; exit 1 }
+    $manifestLines | Out-File $ManifestPath -Encoding ascii
+
+    Write-Host "[+] Binding Kernel & Subsystem Providers ($($manifestLines.Count) resolved$(if ($skipped.Count) { ", skipped: $($skipped -join ', ')" }))..." -ForegroundColor Gray
+    & logman.exe create trace $TraceName -pf "$ManifestPath" -o "$EtlPath" -ets | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] ERROR: logman failed to create the ETW session (exit $LASTEXITCODE). No trace will be captured." -ForegroundColor Red
         exit 1
