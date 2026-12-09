@@ -198,6 +198,7 @@ Two new categories: **`Credential_Capture`** (input/secret → credential → LP
 5. **UI** — "Read Surfaces" tab, `ReadableFrom` filter, `MIRROR_SIG` badge.
 6. **Docs** — `ANALYSIS_FALSE_POSITIVES.md` gains FP-R1…R13; `PORTABILITY_TODO.md` notes RDP/Server Core (no physical HID).
 7. **Not a pipeline stage:** the static audits above (credential scan, HID catalog, subsystem audit) are exposed through the **Miscellaneous Scans** side feature in section 9, not through the trace feed. They never merge into the lead queue implicitly.
+8. **Measured telemetry gap (2026-12-09):** a 154 MB ETW capture (Kernel-File/Process/Registry/RPC/COM/WMI/Security, 1,276,114 CSV events) was taken while a process read the USB HID vendor interface (`\\?\HID#VID_...&COL03#...`, report ID `0x03`, 64 bytes). Result: **0 rows containing `\Device\HID#` or `HID#`**; the interface GUID appears only in registry values; the device open is at best one of 163 **unnamed** Kernel-File creates. The file-system ETW provider does not surface named device I/O, so a trace-only device rule needs a handle-open source (see Module 5 in Phase 4) or a capture tool that resolves device-object names.
 
 ---
 
@@ -316,6 +317,16 @@ Right now, [ParseProcmonTraceTestWritablePaths.ps1](skills/Parse-ProcmonWriteabl
 | **Session ID (`Session`) & Virtualization (`Virtualized`)** | Procmon `Session` / `Virtualized` columns | Detects **Cross-Session (`Session 0` ↔ `Session 1+`)** interactions (e.g., a `Session 0` SYSTEM service touching a path in an interactive user's session, or a `High-IL` process running in `Session 1`). |
 
 ---
+
+### 5.1 Measured gap: device I/O is invisible to file-system telemetry
+
+A 154 MB ETW capture (Kernel-File, Kernel-Process, Kernel-Registry, Security-Auditing, RPC, COMRuntime, WMI-Activity; 1,276,114 decompiled events) was recorded while a standard-user process opened and read a USB HID vendor collection (`\\?\HID#VID_...&MI_00&COL03#...`, report ID `0x03`, 64 bytes, the key-state mirror). Findings:
+
+- `Kernel-File` logged 133,731 events, including named file I/O for the reader's own script and history files.
+- **Zero** events named the device (`\Device\HID#...`, `HID#...`, or the interface GUID outside registry values).
+- 163 Kernel-File creates had an **empty** file name; a device open is likely among them but is unattributable.
+
+Consequence: "which process read the keyboard-mirror device" cannot be answered from Kernel-File ETW. It requires a **handle-open** source that carries the device object name (ProcmonSecDrv Module 5, or a capture tool that resolves device objects). The parser and analyzer are already ready for the resulting `device_access.json`.
 
 ## 6. Next-Gen MCP Ecosystem (Reversing, Debugging, and Usermode UI)
 
@@ -525,6 +536,7 @@ flowchart TD
      - **Module 2 (`IOCTL_PROCMONSEC_QUERY_DRIVER_DEVICES`):** Walks live `_DRIVER_OBJECT` / `_DEVICE_OBJECT` chains (`\Driver\*`) in kernel memory, extracting live `_DEVICE_OBJECT->SecurityDescriptor`, `Characteristics` (`FILE_DEVICE_SECURE_OPEN = 0x100`), and exact `MajorFunction[IRP_MJ_CREATE / IRP_MJ_DEVICE_CONTROL]` dispatch routine addresses.
      - **Module 3 (`IOCTL_PROCMONSEC_READ_PPL_MEM`):** Provides a `SeDebugPrivilege`-gated read-only `MmCopyVirtualMemory` bridge for inspecting RPC/COM structures inside PPL processes (`services.exe`, `lsass.exe`, `csrss.exe`).
      - **Module 4 (`IOCTL_PROCMONSEC_DRAIN_HANDLE_EVENTS`):** Links with `/INTEGRITYCHECK` (`IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY`) and registers a passive `ObRegisterCallbacks` observer on `PsProcessType` logging cross-process handle creation/duplication requests into a spinlock-protected ring buffer automatically consumed by [EnrichSystemPermissions.ps1](skills/Enrich-SystemPermissions/scripts/EnrichSystemPermissions.ps1).
+     - **Planned Module 5 (`ObRegisterCallbacks` on `IoFileObjectType`) - the device-access telemetry source:** the measured ETW gap (section 5.1) means file-system telemetry cannot name a HID device open. A pre-operation callback on `IoFileObjectType` can log, for every file/device handle open: requestor PID, granted/desired access, and `FileObject->DeviceObject` name via `ObQueryNameString` (e.g. `\Device\HID#VID_...&COL03#...`). Emitted to the same ring buffer as Module 4, it gives the parser exactly the `CreateFile`-with-read-access event on a device path that `device_access.json` expects, with no file-system involvement. Gated on the same test-signing VM contract as the rest of `ProcmonSecDrv.sys`.
 6. **Phase 4.1 — Empirical False-Positive Hardening (`FP-1` through `FP-13`, `Rev 4.1`) — [COMPLETED]:**
    - ✅ **Phase 2 Subsystem FP-1 through FP-6 Fixed & Verified** in [EnrichSystemPermissions.ps1](skills/Enrich-SystemPermissions/scripts/EnrichSystemPermissions.ps1):
      - **FP-1 (SCM Service SD vs. Device SD):** Changed `Services\<drv>\Security` fallback from file mask `0x500C0003` (`Kernel_Device_IOCTL_Surface`) to SCM service mask `0x500C0002` (`SERVICE_CHANGE_CONFIG | WRITE_DAC | WRITE_OWNER` -> `Service_BinaryPath`). Eliminated all 21 false-positive driver IOCTL leads when running without the kernel bridge.
