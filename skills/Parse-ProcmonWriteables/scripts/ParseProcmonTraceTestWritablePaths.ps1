@@ -8,6 +8,12 @@ param (
     [switch]$Silent
 )
 
+# Shared read-ACL evaluation (same implementation Enrich-ReadSurfaces uses). Optional: when the
+# module is absent the parser still produces the write feed, it just skips read-only surfaces.
+$sharedReadAccess = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) '_shared\ReadAccess.ps1'
+$hasReadAccessModule = Test-Path $sharedReadAccess
+if ($hasReadAccessModule) { . $sharedReadAccess }
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  Parse-ProcmonWriteables (rev 3 — perspective-aware)
 #
@@ -671,6 +677,21 @@ namespace Win32DeviceMap {
                         var mSm = RxShareMode.Match(detStr);
                         if (mSm.Success) shareMode = mSm.Groups[1].Value.Trim();
                     }
+                    // DeviceIoControl: decode the IOCTL so FILE_ANY_ACCESS channels are visible.
+                    // The control code encodes DeviceType/Function/Method/Access; Access 0 means
+                    // the I/O manager performs NO access check beyond handle validity.
+                    string ioctlCode = "", ioctlAccess = "", ioctlFunction = "";
+                    if (opStr.Equals("DeviceIoControl", StringComparison.OrdinalIgnoreCase)) {
+                        var mIoctl = System.Text.RegularExpressions.Regex.Match(detStr, @"(?i)Control:\s*(0x[0-9a-fA-F]+)");
+                        if (mIoctl.Success) {
+                            ioctlCode = mIoctl.Groups[1].Value;
+                            try {
+                                uint codeVal = Convert.ToUInt32(ioctlCode.Substring(2), 16);
+                                ioctlAccess = ((int)((codeVal >> 14) & 0x3)).ToString();
+                                ioctlFunction = ((int)((codeVal >> 2) & 0xFFF)).ToString();
+                            } catch { }
+                        }
+                    }
                     string regDataPath = "";
                     if (isRegPath && detStr.IndexOf("Data:", StringComparison.OrdinalIgnoreCase) >= 0) {
                         regDataPath = ExtractCleanPathFromRegistryData(detStr, driveMap);
@@ -680,6 +701,8 @@ namespace Win32DeviceMap {
                     bool isKernelAttrib = KernelProcs.Contains(procName);
 
                     string opDir = GetOpDir(opStr);
+                    // A write-access IOCTL is a device WRITE even though the op name has no "write".
+                    if (opStr.Equals("DeviceIoControl", StringComparison.OrdinalIgnoreCase) && (ioctlAccess == "2" || ioctlAccess == "3")) opDir = "Write";
                     int intRank = GetIntegrityRank(integStr);
                     bool isPriv = (intRank >= 4); // High (4), System (5), Protected Process (6)
 
@@ -718,6 +741,9 @@ namespace Win32DeviceMap {
                         evt["ShareMode"] = shareMode;
                         evt["RegistryDataPath"] = regDataPath;
                         evt["IsKernelOrCacheManager"] = isKernelAttrib;
+                        evt["IoctlCode"] = ioctlCode;
+                        evt["IoctlAccess"] = ioctlAccess;
+                        evt["IoctlFunction"] = ioctlFunction;
 
                         rec = new Hashtable(StringComparer.OrdinalIgnoreCase);
                         rec["Path"] = pathRaw;
@@ -911,6 +937,9 @@ namespace Win32DeviceMap {
                         evt["ShareMode"] = shareMode;
                         evt["RegistryDataPath"] = regDataPath;
                         evt["IsKernelOrCacheManager"] = isKernelAttrib;
+                        evt["IoctlCode"] = ioctlCode;
+                        evt["IoctlAccess"] = ioctlAccess;
+                        evt["IoctlFunction"] = ioctlFunction;
                         rec["BestEvent"] = evt;
                         rec["BestScore"] = score;
                         rec["Path"] = pathRaw;
@@ -2482,11 +2511,41 @@ function Get-LowestWritablePerspective {
     if ($Writability.WritableByHighILAdmin)   { return "HighILAdmin" }
     return "None"
 }
+# READ-side evaluation for paths that are not writable from any perspective. Returns $null
+# when the object does not exist on this host or the shared module is unavailable.
+function Get-ReadPerspectiveForTracePath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    if (-not $script:hasReadAccessModule) { return $null }
+    if ($Path -match '^(?i)(HKLM|HKCU|HKCR|HKU|HKCC|HKPD|HKEY_)') {
+        return Get-RegistryReadPerspectives -KeyPath $Path
+    }
+    try {
+        if ([System.IO.File]::Exists($Path) -or [System.IO.Directory]::Exists($Path)) {
+            return Get-FileReadPerspectives -Path $Path
+        }
+    } catch {}
+    return $null
+}
+# Only evaluate the READ side for paths that could plausibly be a disclosure primitive.
+# Without this gate a 1 GB trace would emit thousands of ordinary System32 reads.
+function Test-ReadSurfaceCandidate {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $leaf = ''
+    try { $leaf = [System.IO.Path]::GetFileName($Path) } catch { $leaf = '' }
+    if ($leaf -match '^(?i)(SAM|SYSTEM|SECURITY|NTDS\.dit|unattend\.xml|autounattend\.xml|sysprep\.inf|Groups\.xml|web\.config|appsettings(\.[\w-]+)?\.json|applicationHost\.config|htpasswd|id_rsa|id_dsa|id_ecdsa|id_ed25519|\.git-credentials)$') { return $true }
+    if ($Path -match '^(?i).*\.(rdp|kdbx|pfx|p12|pem)$') { return $true }
+    if ($Path -match '^(?i)(HKLM|HKCU|HKCR|HKU|HKCC|HKPD)\\(.*\\)?(Winlogon|SNMP|VNC|Lsa|WDigest|Password|Credentials)(\\|$)') { return $true }
+    if ($Path -match '^(?i)(\\Device\\|\\BaseNamedObjects\\|\\RPC Control\\|\\Sessions\\\d+\\BaseNamedObjects\\)') { return $true }
+    return $false
+}
 
 # ── EXECUTION ────────────────────────────────────────────────────────────────
 
 $counter = 0
 $results = New-Object System.Collections.Generic.List[PSCustomObject]
+$readSurfaces = New-Object System.Collections.Generic.List[PSCustomObject]
 $swTest = [System.Diagnostics.Stopwatch]::StartNew()
 
 Write-Host "Current user context:" -ForegroundColor Cyan
@@ -2558,8 +2617,18 @@ foreach ($canonical in $canonicalPaths) {
         }
     }
 
-    # Skip paths writable by NONE of our perspectives (unless their referenced RegistryDataTarget is writable or a Service SID holds write rights).
-    if ($lowestPersp -eq "None" -and $regDataTargetWritableFrom -eq "None" -and (@($writability.WritableServiceSids).Count -eq 0)) { continue }
+    # READ-side evaluation. It is independent of writability: a secret can be admin-writable
+    # (so it never reaches the write feed as a "low-priv plant") while still being readable by
+    # a standard user, which is the disclosure primitive we care about. Gated to plausible
+    # disclosure paths so a 1 GB trace does not emit thousands of ordinary reads.
+    $notWritableAnywhere = ($lowestPersp -eq "None" -and $regDataTargetWritableFrom -eq "None" -and (@($writability.WritableServiceSids).Count -eq 0))
+    $readOnlySurface = $false
+    $readPersp = $null
+    if ($hasReadAccessModule -and (Test-ReadSurfaceCandidate -Path $displayPath)) {
+        $readPersp = Get-ReadPerspectiveForTracePath -Path $displayPath
+        if ($null -ne $readPersp -and $readPersp.ReadableFrom -ne 'None') { $readOnlySurface = $true }
+    }
+    if ($notWritableAnywhere -and -not $readOnlySurface) { continue }
 
     # Whether the running token can ACTUALLY write (informational; depends on
     # current process IL + admin status).
@@ -2592,7 +2661,7 @@ foreach ($canonical in $canonicalPaths) {
     $allOpenRP   = ($rec.OpenEventCount -gt 0) -and $rec.AllOpenReparsePoint
     $allOpenLink = ($rec.RegOpenEventCount -gt 0) -and $rec.AllOpenLink
 
-    $results.Add([PSCustomObject]@{
+    $record = [PSCustomObject]@{
         Path                    = $displayPath
         CanonicalPath           = $canonical
         FileExists              = ([System.IO.Directory]::Exists($displayPath) -or [System.IO.File]::Exists($displayPath))
@@ -2619,6 +2688,10 @@ foreach ($canonical in $canonicalPaths) {
         DeleteOnClose           = [bool]$bestEvt.DeleteOnClose
         OpenForBackup           = [bool]$bestEvt.OpenForBackup
         IsKernelAttribution     = [bool]$bestEvt.IsKernelOrCacheManager
+        IoctlCode               = $bestEvt.IoctlCode
+        IoctlAccess             = $bestEvt.IoctlAccess
+        IoctlFunction           = $bestEvt.IoctlFunction
+        IsFileAnyAccessIoctl    = ([string]$bestEvt.IoctlAccess -eq '0')
         AnyWrite                = $rec.AnyWrite
         AnyRead                 = $rec.AnyRead
         AnyPrivWrite            = $rec.AnyPrivWrite
@@ -2678,13 +2751,25 @@ foreach ($canonical in $canonicalPaths) {
         HasConditionalACE        = [bool]$writability.HasConditionalACE
         ConditionalACEPrincipals = @($writability.ConditionalACEPrincipals)
         ConditionalACESddl       = $writability.ConditionalACESddl
+        # Read-side perspective (populated only when the path is not writable anywhere)
+        ReadableByLowPriv       = if ($readPersp) { [bool]$readPersp.ReadableByLowPriv } else { $false }
+        ReadableByMediumILAdmin = if ($readPersp) { [bool]$readPersp.ReadableByMediumILAdmin } else { $false }
+        ReadableByHighILAdmin   = if ($readPersp) { [bool]$readPersp.ReadableByHighILAdmin } else { $false }
+        ReadableByAppContainer  = if ($readPersp) { [bool]$readPersp.ReadableByAppContainer } else { $false }
+        ReadableFrom            = if ($readPersp) { $readPersp.ReadableFrom } else { 'None' }
+        IsReadOnlySurface       = $notWritableAnywhere
         # Current-user context for the analyzer
         CurrentUserSid          = $userContext.UserSid
         CurrentUserIsAdminLatent   = $userContext.IsAdminLatent
         CurrentUserIsAdminElevated = $userContext.IsAdminElevated
         CurrentUserCanWrite     = $currentCanWrite
         CurrentProcessIntegrity = $userContext.ProcessIntegrityLevel
-    })
+    }
+    if ($notWritableAnywhere) { $readSurfaces.Add($record) } else { $results.Add($record) }
+    if ($readOnlySurface -and -not $notWritableAnywhere) {
+        # Admin-writable but low-priv-readable: keep the read surface in its own feed.
+        $readSurfaces.Add($record)
+    }
 }
 Write-Progress -Activity "Testing Permissions" -Completed
 $swTest.Stop()
@@ -2707,6 +2792,14 @@ if ($results.Count -eq 0) {
 } else {
     ConvertTo-Json -InputObject @($results) -Depth 4 | Out-File $jsonPath -Encoding UTF8
     Write-Host "Exported RAW results to $jsonPath" -ForegroundColor Green
+}
+# Read-only surfaces (not writable anywhere, but readable by a non-admin principal).
+$readJsonPath = Join-Path $outFolder "read_surfaces.json"
+if ($readSurfaces.Count -eq 0) {
+    "[]" | Out-File $readJsonPath -Encoding UTF8
+} else {
+    ConvertTo-Json -InputObject @($readSurfaces) -Depth 4 | Out-File $readJsonPath -Encoding UTF8
+    Write-Host "Exported $($readSurfaces.Count) read-only surface(s) to $readJsonPath" -ForegroundColor Green
 }
 
 if ($script:skippedErrors.Count -gt 0) {

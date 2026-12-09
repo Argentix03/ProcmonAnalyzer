@@ -1714,13 +1714,82 @@ if ($null -ne $sysAudit -and $null -ne $sysAudit.DirectLeads) {
     }
 }
 
+# Classify a trace-derived read surface (parser read_surfaces.json) into a disclosure lead.
+# Returns $null when the path is not a recognised secret-bearing object.
+function Get-ReadSurfaceLeadFromPath {
+    param($Surface)
+    $path = [string]$Surface.Path
+    if ([string]::IsNullOrWhiteSpace($path)) { return $null }
+    $leaf = ''
+    try { $leaf = [System.IO.Path]::GetFileName($path) } catch {}
+    $secretClass = ''; $severity = 'High'; $primitive = 'CredentialFile_Readable'; $reason = ''
+    if ($leaf -match '^(?i)(SAM|SYSTEM|SECURITY)$') {
+        $secretClass = 'RegistryHiveCopy'; $severity = 'Critical'
+        $reason = 'Registry hive copy readable by a non-admin; offline NTLM hash extraction.'
+    } elseif ($leaf -match '^(?i)(unattend|autounattend)\.xml$|^sysprep\.inf$') {
+        $secretClass = 'Unattend_Credentials'; $severity = 'Critical'
+        $reason = 'Unattend/Sysprep answer file readable by a non-admin; carries auto-logon / local-account credentials.'
+    } elseif ($leaf -match '^(?i)Groups\.xml$') {
+        $secretClass = 'GPO_cpassword'; $severity = 'Critical'
+        $reason = 'GPO Preferences XML with cpassword readable by a non-admin (MS14-025; public AES key).'
+    } elseif ($leaf -match '^(?i)(web\.config|appsettings(\.[\w-]+)?\.json|applicationHost\.config)$') {
+        $secretClass = 'ApplicationConfig_Secret'; $severity = 'High'
+        $reason = 'Application config readable by a non-admin; audit for password/connection-string/API-key markers.'
+    } elseif ($path -match '^(?i).*\.rdp$') {
+        $secretClass = 'RDP_SavedCredential'; $severity = 'High'
+        $reason = 'RDP file readable by a non-admin; saved credential blob (password 51:b:).'
+    } elseif ($path -match '^(?i).*\.kdbx$') {
+        $secretClass = 'KeePassDatabase'; $severity = 'Medium'
+        $reason = 'KeePass database readable by a non-admin; offline master-password crack yields all stored credentials.'
+    } elseif ($leaf -match '^(?i)(id_rsa|id_dsa|id_ecdsa|id_ed25519)$' -or $path -match '^(?i).*\.pem$') {
+        $secretClass = 'SSHPrivateKey'; $severity = 'High'
+        $reason = 'Private key material readable by a non-admin.'
+    } elseif ($path -match '^(?i)HKLM\\.*\\SNMP\\.*(ValidCommunities|Parameters)') {
+        $secretClass = 'SNMP_Community'; $severity = 'High'; $primitive = 'RegistrySecret_Readable'
+        $reason = 'SNMP configuration readable by a non-admin; community strings are credentials.'
+    } elseif ($path -match '^(?i)HKLM\\.*(VNC|WinVNC|TightVNC|ORL)') {
+        $secretClass = 'VNC_Password'; $severity = 'High'; $primitive = 'RegistrySecret_Readable'
+        $reason = 'VNC password value readable by a non-admin (weakly encoded, trivially decoded).'
+    } else {
+        return $null
+    }
+    return [PSCustomObject]@{
+        Severity           = $severity
+        Type               = "Read-Surface Disclosure ($secretClass)"
+        ExploitPrimitive   = $primitive
+        EscalationCategory = 'Credential_Capture'
+        ResearchPromptId   = 'device_read'
+        Path               = $path
+        Processes          = [string]$Surface.RelatedProcesses
+        Operations         = [string]$Surface.Operations
+        OperationDirection = 'Read'
+        DetailedReason     = "$reason Observed in the trace: $($Surface.Operations) by $($Surface.RelatedProcesses). ReadableFrom=$($Surface.ReadableFrom)."
+        EffectivePrincipal = 'Token: Medium (standard user)'
+        TraceFile          = [string]$Surface.TraceFile
+        Timestamp          = [string]$Surface.Timestamp
+        Operation          = [string]$Surface.Operation
+        Result             = [string]$Surface.Result
+        Detail             = [string]$Surface.Detail
+        Integrity          = 'Medium'
+        HighestIntegrity   = [string]$Surface.HighestIntegrity
+        Impersonating      = ''
+        ReadableFrom       = [string]$Surface.ReadableFrom
+        ReadableByLowPriv  = [bool]$Surface.ReadableByLowPriv
+        ReadableByMediumILAdmin = [bool]$Surface.ReadableByMediumILAdmin
+        ReadableByHighILAdmin   = [bool]$Surface.ReadableByHighILAdmin
+        ReadableByAppContainer  = [bool]$Surface.ReadableByAppContainer
+        AclSource          = [string]$Surface.AclSource
+        SecretClass        = $secretClass
+        IsReadOnlySurface  = [bool]$Surface.IsReadOnlySurface
+    }
+}
 # Merge static read-surface DirectLeads (credential files, registry secrets, HID collections)
 # if present. This is the read-side counterpart of the write-oriented feed: disclosure
 # primitives that the trace never sees (a readable secret is not "consumed by a privileged
 # process", and a device read surface exists whether or not the trace captured an open).
 if ($null -eq $ReadSurfacePath -or $ReadSurfacePath.Count -eq 0) {
     $ReadSurfacePath = @()
-    foreach ($autoName in @('read_surfaces_audit.json', 'device_read_surfaces.json')) {
+    foreach ($autoName in @('read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json')) {
         $autoPath = Join-Path $feedDir $autoName
         if (Test-Path $autoPath) { $ReadSurfacePath += $autoPath }
     }
@@ -1733,7 +1802,15 @@ foreach ($rsp in @($ReadSurfacePath)) {
         $existingReadPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($hl in $hardcodedLeads) { [void]$existingReadPaths.Add([string]$hl.Path) }
         $addedRead = 0
-        foreach ($dl in @($readAudit.DirectLeads)) {
+        # Two shapes are accepted: { DirectLeads: [...] } (enrichers) and a bare surface array
+        # (parser read_surfaces.json), which is classified here.
+        $incomingReadLeads = @()
+        if ($null -ne $readAudit -and $readAudit.PSObject.Properties.Name -contains 'DirectLeads') {
+            $incomingReadLeads = @($readAudit.DirectLeads)
+        } else {
+            foreach ($surf in @($readAudit)) { $incomingReadLeads += Get-ReadSurfaceLeadFromPath -Surface $surf }
+        }
+        foreach ($dl in @($incomingReadLeads)) {
             if ($null -ne $dl -and -not $existingReadPaths.Contains([string]$dl.Path)) {
                 [void]$existingReadPaths.Add([string]$dl.Path)
                 $hardcodedLeads.Add($dl)
