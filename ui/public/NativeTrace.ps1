@@ -200,6 +200,11 @@ if ($Start) {
 if ($Stop) {
     Write-Host "[+] Attempting to terminate trace '$TraceName'..." -ForegroundColor Cyan
     logman stop $TraceName -ets 2>$null | Out-Null
+    if (-not (Test-Path $EtlPath) -or (Get-Item $EtlPath -ErrorAction SilentlyContinue).Length -eq 0) {
+        Write-Host "[!] ERROR: no ETL was written to $EtlPath." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host ("[+] ETL written: {0} ({1:N2} MB)" -f $EtlPath, ((Get-Item $EtlPath).Length / 1MB)) -ForegroundColor Green
     Write-Host "[+] ETW Matrix Socket Closed safely." -ForegroundColor Green
 
     $DriveMap = @{}
