@@ -13,6 +13,11 @@
     [Parameter(Mandatory=$false)]
     [string[]]$ReadSurfacePath = @(),
 
+    # Device CATALOG produced by Probe-HidSurface (static device knowledge, not a scan result).
+    # Auto-detected next to the feed as hid_device_catalog.json / device_read_surfaces.json.
+    [Parameter(Mandatory=$false)]
+    [string[]]$DeviceCatalogPath = @(),
+
     [switch]$Silent
 )
 
@@ -1782,6 +1787,101 @@ function Get-ReadSurfaceLeadFromPath {
         IsReadOnlySurface  = [bool]$Surface.IsReadOnlySurface
     }
 }
+# Build a key -> catalog-entry index (DeviceKey / InterfacePath / InstanceId).
+function Get-DeviceCatalogIndex {
+    param([string[]]$Paths)
+    $index = @{}
+    foreach ($cp in @($Paths)) {
+        if ([string]::IsNullOrWhiteSpace($cp) -or -not (Test-Path $cp)) { continue }
+        try {
+            $parsed = Get-Content $cp -Raw | ConvertFrom-Json
+            $entries = if ($parsed.PSObject.Properties.Name -contains 'ReadSurfaces') { @($parsed.ReadSurfaces) } elseif ($parsed -is [array]) { $parsed } else { @() }
+            foreach ($e in $entries) {
+                if ($null -eq $e) { continue }
+                foreach ($k in @($e.DeviceKey, $e.InterfacePath, $e.InstanceId)) {
+                    if (-not [string]::IsNullOrWhiteSpace([string]$k) -and -not $index.ContainsKey(([string]$k).ToUpperInvariant())) {
+                        $index[([string]$k).ToUpperInvariant()] = $e
+                    }
+                }
+            }
+        } catch { Write-Warning "Failed to parse device catalog '$cp': $($_.Exception.Message)" }
+    }
+    return $index
+}
+
+# Classify one traced device-access observation. The TRACE is the lead source; the catalog only
+# tells us whether the device is an input mirror (capability), it is never the finding itself.
+function Get-DeviceAccessLead {
+    param($Access, [hashtable]$CatalogIndex)
+    $path = [string]$Access.Path
+    if ([string]$Access.AnyRead -ne 'True') { return $null }
+    $key = [string]$Access.DeviceKey
+    $cat = $null
+    if (-not [string]::IsNullOrWhiteSpace($key)) {
+        $k = $key.ToUpperInvariant()
+        if ($CatalogIndex.ContainsKey($k)) { $cat = $CatalogIndex[$k] }
+    }
+    $readSucceeded = ([string]$Access.Result -match '(?i)SUCCESS')
+    $procs = [string]$Access.RelatedProcesses
+    $nonPriv = [bool]$Access.NonPrivilegedRead
+
+    if ($null -ne $cat) {
+        $mirror = ($cat.MirrorSignature -eq $true)
+        $systemTlc = ($cat.TlcClass -eq 'System')
+        if ($systemTlc -and $readSucceeded) {
+            return [PSCustomObject]@{
+                Severity = 'Critical'; Type = 'System HID Collection Read Observed in Trace (exclusivity invariant broken)'
+                ExploitPrimitive = 'Hid_InputCapture_SystemTLC'; EscalationCategory = 'Credential_Capture'; ResearchPromptId = 'device_read'
+                Path = $path; Processes = $procs; Operations = [string]$Access.Operations
+                DetailedReason = "Trace shows a process successfully reading OS-exclusive system HID collection (UsagePage=$($cat.UsagePage) Usage=$($cat.Usage)). This is the invariant-break case: raw keyboard/mouse reports are readable, including input destined for the secure desktop. Process(es): $procs."
+                Integrity = [string]$Access.Integrity; HighestIntegrity = [string]$Access.HighestIntegrity
+                ReadableFrom = 'LowPriv'; AclSource = 'trace-device-access'; TraceFile = [string]$Access.TraceFile; Timestamp = [string]$Access.Timestamp
+                Operation = [string]$Access.Operation; Result = [string]$Access.Result; Detail = [string]$Access.Detail
+                DeviceKey = $key; DeviceProduct = [string]$cat.Product
+            }
+        }
+        if ($mirror) {
+            $sev = if ($nonPriv) { 'High' } else { 'Low' }
+            $why = if ($nonPriv) {
+                "Trace shows a non-privileged process reading a HID collection that mirrors physical key state (UsagePage=$($cat.UsagePage) Usage=$($cat.Usage), $(if ([string]::IsNullOrWhiteSpace([string]$cat.Product)) { 'vendor collection' } else { $cat.Product })). A user-level reader of a key-state mirror is a keylogger capability; confirm on a snapshotted VM whether the capture reaches the secure desktop. Reader(s): $procs."
+            } else {
+                "Trace shows only privileged/SYSTEM readers of a key-state mirror collection. Expected for the vendor stack; listed for completeness. Reader(s): $procs."
+            }
+            return [PSCustomObject]@{
+                Severity = $sev; Type = 'Key-State Mirror HID Collection Read in Trace'; ExploitPrimitive = 'Hid_InputCapture_SharedTLC'
+                EscalationCategory = 'Credential_Capture'; ResearchPromptId = 'device_read'
+                Path = $path; Processes = $procs; Operations = [string]$Access.Operations; DetailedReason = $why
+                Integrity = [string]$Access.Integrity; HighestIntegrity = [string]$Access.HighestIntegrity
+                ReadableFrom = [string]$cat.ReadableFrom; AclSource = 'trace-device-access'
+                TraceFile = [string]$Access.TraceFile; Timestamp = [string]$Access.Timestamp
+                Operation = [string]$Access.Operation; Result = [string]$Access.Result; Detail = [string]$Access.Detail
+                DeviceKey = $key; DeviceProduct = [string]$cat.Product; MirrorSignature = $true
+            }
+        }
+        return [PSCustomObject]@{
+            Severity = 'Low'; Type = 'Non-Mirror Device Read in Trace'; ExploitPrimitive = 'Device_Read_Observed'
+            EscalationCategory = 'Information_Disclosure'; ResearchPromptId = 'device_read'
+            Path = $path; Processes = $procs; Operations = [string]$Access.Operations
+            DetailedReason = "Trace shows a process reading a device object/collection that the catalog classifies as non-mirror (UsagePage=$($cat.UsagePage) TlcClass=$($cat.TlcClass)). Audit for device-state disclosure. Reader(s): $procs."
+            Integrity = [string]$Access.Integrity; HighestIntegrity = [string]$Access.HighestIntegrity
+            ReadableFrom = [string]$cat.ReadableFrom; AclSource = 'trace-device-access'
+            TraceFile = [string]$Access.TraceFile; Timestamp = [string]$Access.Timestamp
+            Operation = [string]$Access.Operation; Result = [string]$Access.Result; Detail = [string]$Access.Detail; DeviceKey = $key
+        }
+    }
+
+    # No catalog entry: still surface the suspicious access, with lower specificity.
+    return [PSCustomObject]@{
+        Severity = 'Medium'; Type = 'Device Read Observed in Trace (unclassified device)'; ExploitPrimitive = 'Device_Read_Observed'
+        EscalationCategory = 'Information_Disclosure'; ResearchPromptId = 'device_read'
+        Path = $path; Processes = $procs; Operations = [string]$Access.Operations
+        DetailedReason = "Trace shows a process reading device object '$path' that is not in the device catalog. If this is a HID collection, run Probe-HidSurface to classify it (system-exclusive vs shared/mirror). Reader(s): $procs."
+        Integrity = [string]$Access.Integrity; HighestIntegrity = [string]$Access.HighestIntegrity
+        ReadableFrom = 'Unknown'; AclSource = 'trace-device-access'
+        TraceFile = [string]$Access.TraceFile; Timestamp = [string]$Access.Timestamp
+        Operation = [string]$Access.Operation; Result = [string]$Access.Result; Detail = [string]$Access.Detail; DeviceKey = $key
+    }
+}
 # Merge static read-surface DirectLeads (credential files, registry secrets, HID collections)
 # if present. This is the read-side counterpart of the write-oriented feed: disclosure
 # primitives that the trace never sees (a readable secret is not "consumed by a privileged
@@ -1819,6 +1919,39 @@ foreach ($rsp in @($ReadSurfacePath)) {
         if (-not $Silent) { Write-Host "    -> Merged $addedRead lead(s) from $(Split-Path $rsp -Leaf)" -ForegroundColor Gray }
     } catch {
         Write-Warning "Failed to parse ReadSurfacePath '$rsp': $($_.Exception.Message)"
+    }
+}
+
+# Correlate device access observations (TRACE evidence) with the device catalog (static context).
+# This is the trace-driven path: the lead exists because a process was seen touching the device,
+# not because a host scan found something.
+$deviceAccessPath = Join-Path $feedDir 'device_access.json'
+if (Test-Path $deviceAccessPath) {
+    try {
+        $deviceAudit = Get-Content $deviceAccessPath -Raw | ConvertFrom-Json
+        $deviceEvents = if ($deviceAudit -is [array]) { $deviceAudit } else { @($deviceAudit) }
+        $catalogPaths = @($DeviceCatalogPath)
+        if ($catalogPaths.Count -eq 0) {
+            foreach ($catName in @('hid_device_catalog.json', 'device_read_surfaces.json')) {
+                $catPath = Join-Path $feedDir $catName
+                if (Test-Path $catPath) { $catalogPaths += $catPath }
+            }
+        }
+        $catalogIndex = Get-DeviceCatalogIndex -Paths $catalogPaths
+        $existingDevicePaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($hl in $hardcodedLeads) { [void]$existingDevicePaths.Add([string]$hl.Path) }
+        $addedDevice = 0
+        foreach ($devEvt in @($deviceEvents)) {
+            $devLead = Get-DeviceAccessLead -Access $devEvt -CatalogIndex $catalogIndex
+            if ($null -ne $devLead -and -not $existingDevicePaths.Contains([string]$devLead.Path)) {
+                [void]$existingDevicePaths.Add([string]$devLead.Path)
+                $hardcodedLeads.Add($devLead)
+                $addedDevice++
+            }
+        }
+        if (-not $Silent) { Write-Host "    -> Device access: $($deviceEvents.Count) observation(s) -> $addedDevice lead(s) (catalog entries: $($catalogIndex.Count))" -ForegroundColor Gray }
+    } catch {
+        Write-Warning "Failed to parse device_access.json: $($_.Exception.Message)"
     }
 }
 

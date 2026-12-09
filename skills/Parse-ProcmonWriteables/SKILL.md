@@ -54,6 +54,10 @@ Bug fixes that ride along with rev 3:
 
 Rows whose Path or Process belong to the trace pipeline itself (Procmon, tracerpt, `NativeTrace.ps1`, `RawTrace.etl`, the analyzer's own JSON outputs, etc.) are skipped — the previous version of this skill flagged its own captures as findings.
 
+## Device access observations
+
+Device paths (`\Device\HID#...`, `\??\HID#...`, other non-volume device objects) are not evaluated as writable paths (their SCM service SD is unrelated to the object SD). Instead the parser records an observation in `device_access.json`: path, `DeviceKey` (`VID_xxxx&PID_xxxx[&MI_xx][&COLxx]`), operations, reader processes, `AnyRead` / `AnyPrivRead` / `NonPrivilegedRead`, integrity and result. The analyzer joins these to the device catalog to decide whether a traced read is a keyboard-state mirror (`Hid_InputCapture_SharedTLC`) or an OS-exclusivity break (`Hid_InputCapture_SystemTLC`).
+
 ## Usage
 
 Execute `scripts/ParseProcmonTraceTestWritablePaths.ps1`.

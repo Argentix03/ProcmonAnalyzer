@@ -758,6 +758,7 @@ namespace Win32DeviceMap {
                         rec["AnyRead"] = false;
                         rec["AnyPrivWrite"] = false;
                         rec["AnyPrivRead"] = false;
+                        rec["AnyNonPrivRead"] = false;
                         rec["AnySystemWrite"] = false;
                         rec["AnySystemRead"] = false;
                         rec["AnyPrivExecuteOrLoad"] = false;
@@ -813,6 +814,7 @@ namespace Win32DeviceMap {
                     if (opDir == "Write") rec["AnyWrite"] = true; else rec["AnyRead"] = true;
                     if (isPriv && opDir == "Write") rec["AnyPrivWrite"] = true;
                     if (isPriv && opDir == "Read" && !isBenignRead)  rec["AnyPrivRead"] = true;
+                    if (!isPriv && opDir == "Read" && !isBenignRead) rec["AnyNonPrivRead"] = true;
                     if (isSysNonImp && opDir == "Write") rec["AnySystemWrite"] = true;
                     if (isSysNonImp && opDir == "Read" && !isBenignRead)  rec["AnySystemRead"] = true;
 
@@ -2546,6 +2548,7 @@ function Test-ReadSurfaceCandidate {
 $counter = 0
 $results = New-Object System.Collections.Generic.List[PSCustomObject]
 $readSurfaces = New-Object System.Collections.Generic.List[PSCustomObject]
+$deviceAccess = New-Object System.Collections.Generic.List[PSCustomObject]
 $swTest = [System.Diagnostics.Stopwatch]::StartNew()
 
 Write-Host "Current user context:" -ForegroundColor Cyan
@@ -2567,6 +2570,34 @@ foreach ($canonical in $canonicalPaths) {
     $rec = $pathProcessMap[$canonical]
     $displayPath = $rec.Path
     $bestEvt = $rec.BestEvent
+
+    # Device access observation (HID collection or any non-volume device object). The trace is
+    # the evidence: who opened/read which device. Device objects are NOT evaluated as writable
+    # paths (their SCM service SD is unrelated to the object SD - FP-1) and nothing is scanned.
+    if ($displayPath -match '(?i)(^\\\\\?\\HID#|^HID#|^\\Device\\(?!HarddiskVolume|NamedPipe|Mup))') {
+        $devKey = ''
+        if ($displayPath -match '(?i)(VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(&MI_[0-9A-F]{2})?(&COL[0-9A-F]{2})?)') { $devKey = $matches[1].ToUpperInvariant() }
+        $deviceAccess.Add([PSCustomObject]@{
+            Path              = $displayPath
+            DeviceKey         = $devKey
+            Operations        = ($rec.Operations -join ', ')
+            RelatedProcesses  = ($rec.Processes -join ', ')
+            ProcessCount      = $rec.Processes.Count
+            EventCount        = $rec.EventCount
+            AnyRead           = [bool]$rec.AnyRead
+            AnyPrivRead       = [bool]$rec.AnyPrivRead
+            AnySystemRead     = [bool]$rec.AnySystemRead
+            NonPrivilegedRead = [bool]$rec.AnyNonPrivRead
+            HighestIntegrity  = $rec.HighestIntegrity
+            Operation         = $bestEvt.Operation
+            Result            = $bestEvt.Result
+            Detail            = $bestEvt.Detail
+            Integrity         = $bestEvt.Integrity
+            TraceFile         = $traceFileName
+            Timestamp         = $bestEvt.Time
+        })
+        continue
+    }
 
     $writability = Get-PathWritability -TargetPath $displayPath -UserContext $userContext -HasNameNotFound ([bool]$rec.HasNameNotFound) -Operation ([string]$bestEvt.Operation)
     $lowestPersp = Get-LowestWritablePerspective -Writability $writability
@@ -2793,6 +2824,15 @@ if ($results.Count -eq 0) {
     ConvertTo-Json -InputObject @($results) -Depth 4 | Out-File $jsonPath -Encoding UTF8
     Write-Host "Exported RAW results to $jsonPath" -ForegroundColor Green
 }
+# Device access observations (HID collections / device objects touched by processes in the trace).
+$devJsonPath = Join-Path $outFolder "device_access.json"
+if ($deviceAccess.Count -eq 0) {
+    "[]" | Out-File $devJsonPath -Encoding UTF8
+} else {
+    ConvertTo-Json -InputObject @($deviceAccess) -Depth 4 | Out-File $devJsonPath -Encoding UTF8
+    Write-Host "Exported $($deviceAccess.Count) device access observation(s) to $devJsonPath" -ForegroundColor Green
+}
+
 # Read-only surfaces (not writable anywhere, but readable by a non-admin principal).
 $readJsonPath = Join-Path $outFolder "read_surfaces.json"
 if ($readSurfaces.Count -eq 0) {

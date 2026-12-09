@@ -44,6 +44,10 @@ param(
     [Parameter(Mandatory = $false)]
     [switch]$IncludeSystemCollections = $true,
 
+    # Emit standalone leads from the catalog. OFF by default: this script builds the DEVICE
+    # CATALOG (static context). Leads must come from trace analysis, not from a host scan.
+    [switch]$EmitLeads,
+
     [switch]$Silent
 )
 
@@ -353,6 +357,11 @@ foreach ($c in $collections) {
     $presentCount++
     $stack = Resolve-DeviceStack -InstanceId $c.InstanceId
     $isInputDevice = $inputDeviceKeys.Contains("$($c.Vid):$($c.Pid)")
+    # Stable key used to correlate a traced device path with this catalog entry.
+    # Both the instance id and the interface path contain "VID_xxxx&PID_xxxx[&MI_xx][&COLxx]".
+    $devKey = ''
+    if ($c.InstanceId -match '(?i)(VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(&MI_[0-9A-F]{2})?(&COL[0-9A-F]{2})?)') { $devKey = $matches[1].ToUpperInvariant() }
+    elseif ($c.InterfacePath -match '(?i)(VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(&MI_[0-9A-F]{2})?(&COL[0-9A-F]{2})?)') { $devKey = $matches[1].ToUpperInvariant() }
     $isVirtual = $null
     if ($c.InstanceId -match '(?i)^(ROOT|SWD)\\|VIRTUALDEVICE') { $isVirtual = $true }
     elseif ($stack.HardwareIds -match '(?i)(^|,)(ROOT|SWD)\\') { $isVirtual = $true }
@@ -364,6 +373,7 @@ foreach ($c in $collections) {
     $surfaces.Add([PSCustomObject]@{
         InterfacePath   = $c.InterfacePath
         InstanceId      = $c.InstanceId
+        DeviceKey       = $devKey
         Product         = $c.Product
         Vid             = ('0x{0:X4}' -f $c.Vid)
         Pid             = ('0x{0:X4}' -f $c.Pid)
@@ -435,11 +445,13 @@ $out = [PSCustomObject]@{
     ElapsedSeconds   = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
     CollectionsTotal = $collections.Count
     CollectionsPresent = $presentCount
+    CapabilityCount  = $surfaces.Count
     ReadSurfaceCount = $surfaces.Count
-    DirectLeadCount  = $leads.Count
-    Note             = 'SDDL is recorded for context only; CanRead/CanWrite come from empirical open probes (empirical-open). No device reports were read.'
+    DirectLeadCount  = if ($EmitLeads) { $leads.Count } else { 0 }
+    Mode             = if ($EmitLeads) { 'catalog+leads' } else { 'catalog-only' }
+    Note             = 'DEVICE CATALOG: static context for trace analysis. SDDL is recorded for context only; CanRead/CanWrite come from empirical open probes. No device reports were read. Leads are NOT emitted unless -EmitLeads is passed.'
     ReadSurfaces     = @($surfaces)
-    DirectLeads      = @($leads)
+    DirectLeads      = if ($EmitLeads) { @($leads) } else { @() }
 }
 
 $outDir = Split-Path -Parent $OutputPath
@@ -448,6 +460,6 @@ $out | ConvertTo-Json -Depth 6 | Out-File -FilePath $OutputPath -Encoding UTF8
 
 if (-not $Silent) {
     Write-Host "[+] HID surface probe complete in $($out.ElapsedSeconds)s" -ForegroundColor Green
-    Write-Host "    Interfaces: $($collections.Count) found / $presentCount present  |  Leads: $($out.DirectLeadCount)" -ForegroundColor Cyan
+    Write-Host ("    Interfaces: $($collections.Count) found / $presentCount present  |  Catalog entries: $($out.CapabilityCount)  |  Leads: $($out.DirectLeadCount) ($($out.Mode))") -ForegroundColor Cyan
     Write-Host "    Exported to: $OutputPath" -ForegroundColor Cyan
 }
