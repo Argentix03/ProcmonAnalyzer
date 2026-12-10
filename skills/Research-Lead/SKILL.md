@@ -129,17 +129,17 @@ _research_state.json          # snapshot name, run timestamps, lead -> verdict m
 
 ## 5. Mapping primitives → research prompts
 
-The script `scripts/Get-ResearchPromptForPrimitive.ps1` returns the right prompt filename for any `ExploitPrimitive` value. The table is the same one `ui/server.js` exposes via `/api/research-prompts`:
+The script `scripts/Get-ResearchPromptForPrimitive.ps1` resolves the prompt for a lead. For a multi-tag lead it uses **`Get-ResearchPromptForLead`**, which picks the **primary** `EscalationCategories[0]` (via `Get-ResearchPromptForCategory`) and only falls back to the primitive map for older JSON. The automatic pipeline deliberately ignores the lower-severity tags: an `LPE` lead that is also `UAC_Bypass` / `Admin_To_System` is researched as LPE, because those are alternative starting points for the same surface, not separate leads. The full tag set is still recorded in `manifest.json` under `EscalationCategories` and `ResearchPrompt.AllPrompts`. The catalog is the same one `ui/server.js` exposes via `/api/research-prompts`:
 
-| Primitive(s) | Prompt |
+| Category → Prompt | Primitive(s) |
 |---|---|
-| `SMB_Coercion`, `Oplock_ArbitraryWrite`, `Pipe_Plant_Redirect`, `Pipe_Hijack`, `Pipe_Instance_Squat`, `Pipe_Client_IPC_Sink`, `Registry_Coercion`, `Registry_BufferOverflow_TOCTOU`, `Registry_Data_Path_Reference`, `Binary_Plant_*`, `File_DeleteChild_Recreate`, `SxS_DotLocal`, `Dependency_Hijack`, `Config_Poison`, `AppExecAlias_Plant`, `PowerShell_Profile`, `Electron_AsarTamper`, `ACL_WriteDac_WriteOwner`, `Arbitrary_DACL_Overwrite`, `Arbitrary_Delete_ConfigMsi_LPE`, `Arbitrary_Move_FileRename`, `Parent_Directory_Reparse_Bypass`, `BackupSemantics_DACL_Bypass`, `Signature_TOCTOU_Bypass`, `CheckThenUse_Reparse_TOCTOU`, `COM_HKLM_Hijack`, `RPC_Unauthenticated_PathSink`, `DCOM_Privileged_Activation`, `WMI_LocalSystemHost_Sink`, `Service_OnDemand_Trigger_Chain`, `ScheduledTask_OnDemand_Run`, `Leaked_Privileged_Handle`, `SharedSection_MemoryTamper` | `LPE_Research_Prompt.md` |
-| `AppContainer_Sandbox_Escape` | `SandboxEscape_Research_Prompt.md` |
-| `COM_Hijack_HKCU`, `Env_Hijack_HKCU`, `UIPI_HighIL_MessageSink` | `UAC_Bypass_Research_Prompt.md` |
-| `URL_NTLM_Coerce`, `Theme_NTLM_Coerce`, `DesktopIni_Coerce`, `WebShell_Plant`, `LNK_Hijack`, `Cert_Plant` | `RCE_LateralMovement_Research_Prompt.md` |
-| `LOLBin_Proxy`, `AutoRun_Persistence` | `ProxyExecution_LOLBin_Research_Prompt.md` |
-| `Service_BinaryPath`, `IFEO_Debugger`, `AeDebug`, `ScheduledTask_Plant`, `Kernel_Device_IOCTL_Surface` | `AdminToSystemKernel_Research_Prompt.md` |
-| `CredentialFile_Readable`, `RegistrySecret_Readable`, `Hid_InputCapture_SharedTLC`, `Hid_InputCapture_SystemTLC`, `Hid_DeviceStateLeak`, `Hid_CommandChannel_Write`, `ConDrv_InputInjection`, `ConDrv_ConsoleRead`, `ProcessMemory_Read_CrossIL`, `Section_Read_CrossIL`, `DeviceDirectOpen_Bypass` | `DeviceRead_Research_Prompt.md` |
+| `LPE` → `LPE_Research_Prompt.md` | `SMB_Coercion`, `Oplock_ArbitraryWrite`, `Pipe_Plant_Redirect`, `Pipe_Hijack`, `Pipe_Instance_Squat`, `Pipe_Client_IPC_Sink`, `Registry_Coercion`, `Registry_BufferOverflow_TOCTOU`, `Registry_Data_Path_Reference`, `Binary_Plant_*`, `File_DeleteChild_Recreate`, `SxS_DotLocal`, `Dependency_Hijack`, `Config_Poison`, `AppExecAlias_Plant`, `PowerShell_Profile`, `Electron_AsarTamper`, `ACL_WriteDac_WriteOwner`, `Arbitrary_DACL_Overwrite`, `Arbitrary_Delete_ConfigMsi_LPE`, `Arbitrary_Move_FileRename`, `Parent_Directory_Reparse_Bypass`, `BackupSemantics_DACL_Bypass`, `Signature_TOCTOU_Bypass`, `CheckThenUse_Reparse_TOCTOU`, `COM_HKLM_Hijack`, `RPC_Unauthenticated_PathSink`, `DCOM_Privileged_Activation`, `WMI_LocalSystemHost_Sink`, `Service_OnDemand_Trigger_Chain`, `ScheduledTask_OnDemand_Run`, `Leaked_Privileged_Handle`, `SharedSection_MemoryTamper` |
+| `Sandbox_Escape` → `SandboxEscape_Research_Prompt.md` | `AppContainer_Sandbox_Escape` |
+| `UAC_Bypass` → `UAC_Bypass_Research_Prompt.md` | `COM_Hijack_HKCU`, `Env_Hijack_HKCU`, `UIPI_HighIL_MessageSink` |
+| `RCE_Lateral` → `RCE_LateralMovement_Research_Prompt.md` | `URL_NTLM_Coerce`, `Theme_NTLM_Coerce`, `DesktopIni_Coerce`, `WebShell_Plant`, `LNK_Hijack`, `Cert_Plant` |
+| `Proxy_Execution` → `ProxyExecution_LOLBin_Research_Prompt.md` | `LOLBin_Proxy`, `AutoRun_Persistence` |
+| `Admin_To_System` → `AdminToSystemKernel_Research_Prompt.md` | `Service_BinaryPath`, `IFEO_Debugger`, `AeDebug`, `ScheduledTask_Plant`, `Kernel_Device_IOCTL_Surface` |
+| `Credential_Capture` / `Information_Disclosure` → `DeviceRead_Research_Prompt.md` | `CredentialFile_Readable`, `RegistrySecret_Readable`, `Hid_InputCapture_SharedTLC`, `Hid_InputCapture_SystemTLC`, `Hid_DeviceStateLeak`, `Hid_CommandChannel_Write`, `ConDrv_InputInjection`, `ConDrv_ConsoleRead`, `ProcessMemory_Read_CrossIL`, `Section_Read_CrossIL`, `DeviceDirectOpen_Bypass` |
 | (anything else) | `LPE_Research_Prompt.md` (universal default) |
 
 ---
@@ -154,4 +154,4 @@ The agent will (1) print the lead list, (2) ask § 1.1 questions, (3) wait for c
 
 ## 7. Usage (UI driven)
 
-The UI's per-lead modal exposes a "Suggested research prompt" row with a one-click jump into the matching prompt body. Hand the prompt to a research agent yourself, or paste it into a Claude Code session pointed at the test VM. The UI does NOT autostart the research workflow — the user must explicitly hand off the lead to an agent.
+The UI's per-lead modal exposes a **Suggested research prompts** list: one radio choice per `EscalationCategories` tag, primary first, with a one-click jump into the selected prompt body. That selection is for manual exploration only — the automatic `-Confirmed` staging run resolves the primary tag, not the radio choice. Hand the prompt to a research agent yourself, or paste it into a Claude Code session pointed at the test VM. The UI does NOT autostart the research workflow — the user must explicitly hand off the lead to an agent.

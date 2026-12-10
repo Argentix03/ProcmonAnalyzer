@@ -54,16 +54,20 @@ All analysis assumes the attacker is a **standard local user** with:
 
 ---
 
-## EscalationCategory (rev 3)
+## EscalationCategory / EscalationCategories (rev 4.3)
 
-Every high-confidence lead now carries an `EscalationCategory` field that names the threat boundary it crosses. The category is computed from `WritableFrom` (the lowest perspective at which the path is writable) plus the privileged consumer's integrity, with primitive-specific overrides for cases where the primitive itself fixes the category regardless of perspective.
+Every high-confidence lead carries an ordered `EscalationCategories` array naming **all** the threat boundaries it crosses, plus `EscalationCategory` = the first (primary) entry for backward compatibility. Tags are computed from every writability perspective plus the privileged consumer's integrity, with primitive-specific overrides for families that are single-boundary by nature.
+
+**A tag is only added when its own perspective flag is set** — never inferred from another tag. Because writability is monotonic (`LowPriv` ⊆ `MediumILAdmin` ⊆ `HighILAdmin`), a genuine low-priv LPE normally carries `["LPE","UAC_Bypass","Admin_To_System"]`; a path only an admin can write carries `["UAC_Bypass","Admin_To_System"]` or `["Admin_To_System"]`; a per-user COM/env/UIPI surface carries only `["UAC_Bypass"]`. Non-DACL pseudo-surfaces (`HWND://`, `Handle://`, `Process://`, `DeviceKey://`) and read-side/coercion/LOLBin families keep one explicit tag.
+
+**Priority order (primary first):** `RCE_Lateral` > `Sandbox_Escape` > `LPE` > `UAC_Bypass` > `Admin_To_System` > `Proxy_Execution` > `Credential_Capture` > `Information_Disclosure`. Reorder `$script:EscalationPriority` in `AnalyzeExecutionLeads.ps1` to change the primary everywhere. `ResearchPromptId` / `ResearchPromptIds` map each tag to its prompt (same catalog as `/api/research-prompts` and `Get-ResearchPromptForPrimitive.ps1`).
 
 | Category | When it fires | Maps to research prompt |
 |---|---|---|
 | `LPE` | LowPriv-writable + High/System consumer (low-priv → SYSTEM) | `LPE_Research_Prompt.md` |
-| `UAC_Bypass` | MediumIL-admin-writable + High consumer; or any `COM_Hijack_HKCU` / `Env_Hijack_HKCU` (auto-elevation surface) | `UAC_Bypass_Research_Prompt.md` |
-| `Admin_To_System` | HighIL-admin-only-writable + System/TI consumer; or any `Service_BinaryPath` / `IFEO_Debugger` / `AeDebug` / `ScheduledTask_Plant` | `AdminToSystemKernel_Research_Prompt.md` |
-| `Sandbox_Escape` | AppContainer-writable (`S-1-15-2-1`, `S-1-15-2-2`, `S-1-15-3-*` / Low IL) + Medium/High/System consumer; or `AppContainer_Sandbox_Escape` | `SandboxEscape_Research_Prompt.md` |
+| `UAC_Bypass` | MediumIL-admin-writable + High/System consumer; or any `COM_Hijack_HKCU` / `Env_Hijack_HKCU` / `UIPI_HighIL_MessageSink` | `UAC_Bypass_Research_Prompt.md` |
+| `Admin_To_System` | HighIL-admin-writable + System/TI consumer; or any `Service_BinaryPath` / `IFEO_Debugger` / `AeDebug` / `ScheduledTask_Plant` | `AdminToSystemKernel_Research_Prompt.md` |
+| `Sandbox_Escape` | AppContainer-writable (`S-1-15-2-1`, `S-1-15-2-2`, `S-1-15-3-*` / Low IL) + Medium/High/System consumer | `SandboxEscape_Research_Prompt.md` |
 | `RCE_Lateral` | NTLM-coercion / web-shell / cert-plant family (primitive override) | `RCE_LateralMovement_Research_Prompt.md` |
 | `Proxy_Execution` | LOLBin / autorun family (primitive override) | `ProxyExecution_LOLBin_Research_Prompt.md` |
 | `Credential_Capture` | Read-side capture/disclosure primitives — readable secrets, HID key-state mirror, `PROCESS_VM_READ` cross-IL. Escalates by **credential reuse**, not code execution | `DeviceRead_Research_Prompt.md` |
@@ -71,7 +75,9 @@ Every high-confidence lead now carries an `EscalationCategory` field that names 
 | `Same_Level` | Writability and consumer at the same effective IL — not an escalation; routed to cognitive queue with hint |  |
 | `Unknown` | Cannot determine (insufficient feed metadata) |  |
 
-The `ResearchPromptId` field on each lead is the prompt-catalog id that matches the category — same source of truth as the UI's `/api/research-prompts` and the Research-Lead skill's `Get-ResearchPromptForPrimitive.ps1`. The lead modal's "Suggested research prompt" row uses it.
+**Severity ceiling (rev 4.3).** A lead whose boundary set is `UAC_Bypass` (possibly alongside `Admin_To_System` — the same DACL seen from high IL) starts from a medium-IL local admin. That is not "no special privileges required", so the output stage caps it at **Medium** and records `SeverityCappedFrom` + `SeverityCapReason = "UAC_Bypass_only"`. A lead that also crosses a lower-privilege boundary (`LPE` / `Sandbox_Escape` / `RCE_Lateral`) is **not** capped; no individual rule can bypass the ceiling.
+
+**RPC path sinks (rev 4.3).** `RPC_Context` is a thread-level correlation, not proof that the path came from the RPC input. Severity follows the observed operation: privileged create/write that succeeded → `Critical`; an existing-path read → `High`; a `NAME NOT FOUND` target → `High` (plant/redirect surface). Missing `OpNum` and unknown impersonation are reported as unknowns, never as "pure SYSTEM execution". A more specific rule that already fired keeps its primitive; the RPC context is appended as an annotation.
 
 Re-tagged ACL-anomaly rules: `Service_BinaryPath`, `IFEO_Debugger`, `AeDebug`, `ScheduledTask_Plant` previously fired as `Critical` "ACL anomaly" leads whenever the path appeared in the writable feed. With perspective fields available, they now fire `Critical` only when LowPriv-writable (the genuine ACL anomaly); when only HighIL-admin-writable they downgrade to `High` and retag as the standard Admin → SYSTEM primitive (not an anomaly, just admin's documented elevation path).
 

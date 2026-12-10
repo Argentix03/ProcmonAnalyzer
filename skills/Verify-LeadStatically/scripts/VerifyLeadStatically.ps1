@@ -1032,6 +1032,11 @@ foreach ($lead in $selectedLeads) {
         Severity                = $lead.Severity
         ExploitPrimitive        = $prim
         EscalationCategory      = $lead.EscalationCategory
+        EscalationCategories    = if ($null -ne $lead.PSObject.Properties['EscalationCategories'] -and @($lead.EscalationCategories).Count -gt 0) {
+                                      @($lead.EscalationCategories)
+                                  } elseif (-not [string]::IsNullOrWhiteSpace([string]$lead.EscalationCategory)) {
+                                      @([string]$lead.EscalationCategory)
+                                  } else { @() }
         Path                    = $lead.Path
         Processes               = $lead.Processes
         WritableFrom            = $lead.WritableFrom

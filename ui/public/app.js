@@ -24,6 +24,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const modal = document.getElementById('detailsModal');
     const closeModal = document.getElementById('closeModal');
 
+    // A lead may cross more than one escalation boundary. The analyzer emits
+    // `EscalationCategories` (ordered, primary first); older JSON only carries
+    // the singular `EscalationCategory`, so normalise both.
+    function getEscalationCategories(item) {
+        if (!item) return [];
+        if (Array.isArray(item.EscalationCategories) && item.EscalationCategories.length) {
+            return item.EscalationCategories.filter(Boolean);
+        }
+        return item.EscalationCategory ? [item.EscalationCategory] : [];
+    }
+
     // Report Management Elements
     const reportsList = document.getElementById('reportsList');
     const uploadReportBtn = document.getElementById('uploadReportBtn');
@@ -557,8 +568,13 @@ document.addEventListener('DOMContentLoaded', () => {
             const severityClass = escapeHtml(item.Severity ? item.Severity.toLowerCase() : 'medium');
             const displaySeverity = escapeHtml(isCognitive && item.Severity ? item.Severity : isCognitive ? 'Cognitive Target' : item.Severity);
 
-            const catBadge = item.EscalationCategory
-                ? `<span style="background:rgba(245,159,0,0.15); color:#f59f00; padding:1px 7px; border-radius:3px; font-size:0.7rem; font-family:monospace; margin-left:6px;">${escapeHtml(item.EscalationCategory)}</span>`
+            const cats = getEscalationCategories(item);
+            const primaryCat = cats[0] || '';
+            const extraCats = cats.length > 1
+                ? `<span title="${escapeHtml(cats.join(' > '))}" style="background:rgba(245,159,0,0.10); color:#f59f00; padding:1px 6px; border-radius:3px; font-size:0.68rem; font-family:monospace; margin-left:4px; opacity:0.8;">+${cats.length - 1}</span>`
+                : '';
+            const catBadge = primaryCat
+                ? `<span style="background:rgba(245,159,0,0.15); color:#f59f00; padding:1px 7px; border-radius:3px; font-size:0.7rem; font-family:monospace; margin-left:6px;">${escapeHtml(primaryCat)}</span>${extraCats}`
                 : '';
             div.innerHTML = `
                 <div class="badge ${severityClass}">${displaySeverity}</div>
@@ -650,13 +666,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-            // Escalation-category context (rev 3)
+            // Escalation-category context (rev 3, multi-tag)
             var escCtx = document.getElementById('modalEscalationContext');
             if (escCtx) {
-                if (item.EscalationCategory || item.WritableFrom) {
+                const escCats = getEscalationCategories(item);
+                if (escCats.length || item.WritableFrom) {
                     escCtx.style.display = 'block';
                     escCtx.innerHTML = '';
-                    if (item.EscalationCategory) escCtx.innerHTML += '<div class="modal-row"><span style="color:#f59f00;">Escalation Category</span><strong>' + escapeHtml(item.EscalationCategory) + '</strong></div>';
+                    if (escCats.length) {
+                        const ordered = escCats.map((c, i) => i === 0 ? `${escapeHtml(c)} <span style="font-size:0.7rem; opacity:0.7;">(primary)</span>` : escapeHtml(c)).join(' &rarr; ');
+                        escCtx.innerHTML += '<div class="modal-row"><span style="color:#f59f00;">Escalation Boundaries</span><strong>' + ordered + '</strong></div>';
+                    }
                     if (item.WritableFrom)       escCtx.innerHTML += '<div class="modal-row"><span style="color:#f59f00;">Writable From</span><strong>' + escapeHtml(item.WritableFrom) + '</strong></div>';
                     if (item.IntegrityLabel)     escCtx.innerHTML += '<div class="modal-row"><span style="color:#f59f00;">Integrity Label</span><strong>' + escapeHtml(item.IntegrityLabel) + '</strong></div>';
                     if (typeof item.WritableByLowPriv !== 'undefined' || typeof item.WritableByMediumILAdmin !== 'undefined' || typeof item.WritableByHighILAdmin !== 'undefined') {
@@ -709,7 +729,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 (d.Type || "").toLowerCase().includes(query) ||
                 (d.ExploitPrimitive || "").toLowerCase().includes(query)
             );
-            const matchesCat   = !cat   || d.EscalationCategory === cat;
+            const matchesCat   = !cat   || getEscalationCategories(d).includes(cat);
             const matchesPersp = !persp || d.WritableFrom === persp;
             return matchesQuery && matchesCat && matchesPersp;
         });
@@ -1140,15 +1160,50 @@ document.addEventListener('DOMContentLoaded', () => {
         .catch(err => { researchStageResult.textContent = '[ERROR] ' + err.message; });
     });
 
-    // Per-lead "Open research prompt" button (lives in the details modal)
+    // Per-lead "Open research prompt" control (lives in the details modal).
+    // A multi-tag lead offers every matching boundary as a choice, primary first.
     const modalResearchPromptRow  = document.getElementById('modalResearchPromptRow');
     const modalResearchPromptName = document.getElementById('modalResearchPromptName');
     const modalOpenResearchBtn    = document.getElementById('modalOpenResearchBtn');
     let pendingPromptIdForModal   = null;
+    let modalPromptRequestSeq     = 0;
+
+    function renderModalPromptChoices(matches) {
+        const box = document.getElementById('modalResearchPromptChoices');
+        if (!box) return;
+        box.innerHTML = '';
+        matches.forEach((m, idx) => {
+            const label = document.createElement('label');
+            label.style.cssText = 'display:flex; align-items:center; gap:8px; font-size:0.82rem; cursor:pointer; color:var(--text-main);';
+
+            const input = document.createElement('input');
+            input.type = 'radio';
+            input.name = 'modalResearchPromptChoice';
+            input.value = m.id;
+            if (idx === 0) input.checked = true;
+            input.addEventListener('change', () => { pendingPromptIdForModal = m.id; });
+
+            const text = document.createElement('span');
+            const titleHtml = idx === 0
+                ? '<strong>' + escapeHtml(m.title) + '</strong> <span style="font-size:0.68rem; color:#f59f00;">(primary)</span>'
+                : escapeHtml(m.title);
+            const catHtml = m.category
+                ? ' <span style="font-family:monospace; font-size:0.68rem; opacity:0.65;">' + escapeHtml(m.category) + '</span>'
+                : '';
+            text.innerHTML = titleHtml + catHtml;
+
+            label.appendChild(input);
+            label.appendChild(text);
+            box.appendChild(label);
+        });
+        if (matches.length) pendingPromptIdForModal = matches[0].id;
+    }
 
     function refreshModalResearchPrompt(item) {
+        const seq = ++modalPromptRequestSeq;
+        const categories = getEscalationCategories(item);
         const primitive = item && item.ExploitPrimitive ? item.ExploitPrimitive : '';
-        if (!primitive) {
+        if (!categories.length && !primitive) {
             modalResearchPromptRow.style.display = 'none';
             return;
         }
@@ -1158,11 +1213,17 @@ document.addEventListener('DOMContentLoaded', () => {
         fetch('/api/research-prompts/match', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ primitive })
+            body: JSON.stringify({ primitive, categories })
         }).then(r => r.json()).then(data => {
+            if (seq !== modalPromptRequestSeq) return;
             if (data.success) {
-                modalResearchPromptName.textContent = data.title + (data.fallback ? ' (default)' : '');
-                pendingPromptIdForModal = data.id;
+                const matches = (Array.isArray(data.matches) && data.matches.length)
+                    ? data.matches
+                    : [{ id: data.id, title: data.title, category: categories[0] || null }];
+                renderModalPromptChoices(matches);
+                modalResearchPromptName.textContent = matches.length > 1
+                    ? `${matches.length} prompts — pick one`
+                    : (matches[0].title + (data.fallback ? ' (default)' : ''));
                 modalResearchPromptRow.style.display = 'flex';
             } else {
                 modalResearchPromptRow.style.display = 'none';

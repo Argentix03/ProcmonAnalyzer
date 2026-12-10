@@ -40,6 +40,7 @@ $ResearchPromptCatalog = @(
         Id = 'lpe'
         Title = 'LPE (Local Privilege Escalation)'
         File = 'LPE_Research_Prompt.md'
+        Categories = @('LPE')
         Primitives = @(
             'SMB_Coercion','Oplock_ArbitraryWrite','Pipe_Plant_Redirect','Pipe_Hijack',
             'Pipe_Instance_Squat','Pipe_Client_IPC_Sink',
@@ -58,36 +59,42 @@ $ResearchPromptCatalog = @(
         Id = 'sandbox_escape'
         Title = 'Sandbox Escape (AppContainer / LPAC / Low-IL)'
         File = 'SandboxEscape_Research_Prompt.md'
+        Categories = @('Sandbox_Escape')
         Primitives = @('AppContainer_Sandbox_Escape')
     },
     [PSCustomObject]@{
         Id = 'uac'
         Title = 'UAC Bypass'
         File = 'UAC_Bypass_Research_Prompt.md'
+        Categories = @('UAC_Bypass')
         Primitives = @('COM_Hijack_HKCU','Env_Hijack_HKCU','UIPI_HighIL_MessageSink')
     },
     [PSCustomObject]@{
         Id = 'rce_lateral'
         Title = 'RCE / Lateral Movement'
         File = 'RCE_LateralMovement_Research_Prompt.md'
+        Categories = @('RCE_Lateral')
         Primitives = @('URL_NTLM_Coerce','Theme_NTLM_Coerce','DesktopIni_Coerce','WebShell_Plant','LNK_Hijack','Cert_Plant')
     },
     [PSCustomObject]@{
         Id = 'proxy'
         Title = 'Proxy Execution / LOLBins'
         File = 'ProxyExecution_LOLBin_Research_Prompt.md'
+        Categories = @('Proxy_Execution')
         Primitives = @('LOLBin_Proxy','AutoRun_Persistence')
     },
     [PSCustomObject]@{
         Id = 'admin_kernel'
         Title = 'Admin -> SYSTEM / Kernel'
         File = 'AdminToSystemKernel_Research_Prompt.md'
+        Categories = @('Admin_To_System')
         Primitives = @('Service_BinaryPath','IFEO_Debugger','AeDebug','ScheduledTask_Plant','Kernel_Device_IOCTL_Surface')
     },
     [PSCustomObject]@{
         Id = 'device_read'
         Title = 'Read-Side Disclosure (Input Capture / Credentials / Device Reads)'
         File = 'DeviceRead_Research_Prompt.md'
+        Categories = @('Credential_Capture','Information_Disclosure','Persistence')
         Primitives = @(
             'CredentialFile_Readable','RegistrySecret_Readable',
             'Hid_InputCapture_SharedTLC','Hid_InputCapture_SystemTLC',
@@ -128,6 +135,57 @@ function Get-ResearchPromptForPrimitive {
         return $match.File
     }
     return Join-Path $ProjectRoot $match.File
+}
+
+function Get-ResearchPromptForCategory {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string]$Category,
+
+        [string]$ProjectRoot
+    )
+
+    $target = $Category.Trim()
+    $match  = $ResearchPromptCatalog | Where-Object { @($_.Categories) -contains $target } | Select-Object -First 1
+
+    if (-not $match) {
+        # Universal default: LPE prompt
+        $match = $ResearchPromptCatalog | Where-Object { $_.Id -eq 'lpe' }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
+        return $match.File
+    }
+    return Join-Path $ProjectRoot $match.File
+}
+
+# Resolve the prompt for a full lead record. The PRIMARY escalation tag wins:
+# the automatic research pipeline deliberately ignores the lower-severity tags
+# (an LPE lead that is also a UAC bypass is researched as LPE), while the UI
+# still offers every tag as a manual choice. Falls back to the primitive map
+# for older JSON that only carries ExploitPrimitive.
+function Get-ResearchPromptForLead {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        $Lead,
+
+        [string]$ProjectRoot
+    )
+
+    $primary = $null
+    if ($null -ne $Lead.PSObject.Properties['EscalationCategories']) {
+        $primary = @($Lead.EscalationCategories | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }) | Select-Object -First 1
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$primary) -and $null -ne $Lead.PSObject.Properties['EscalationCategory']) {
+        $primary = [string]$Lead.EscalationCategory
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace([string]$primary)) {
+        return (Get-ResearchPromptForCategory -Category ([string]$primary) -ProjectRoot $ProjectRoot)
+    }
+    return (Get-ResearchPromptForPrimitive -Primitive ([string]$Lead.ExploitPrimitive) -ProjectRoot $ProjectRoot)
 }
 
 # When dot-sourced (.) this exposes the function and catalog. When run directly,

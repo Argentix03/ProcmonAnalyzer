@@ -387,6 +387,28 @@ $mockData = @(
         WritableByHighILAdmin = $true
         WritableFrom = "LowPriv"
     },
+    # --- rev 4.3: multi-tag + UAC severity-ceiling test case ---
+    # A medium-IL-admin-writable COM registration probed by SYSTEM. No standard
+    # user can write it, so the only escalation boundary is UAC (plus the same
+    # DACL seen from high IL -> Admin_To_System). The read did not exist, so the
+    # RPC rule must produce High, and the UAC-only ceiling must drop it to Medium.
+    [PSCustomObject]@{
+        Path = "HKU\S-1-5-21-1111111111-2222222222-3333333333-1001_Classes\CLSID\{DEADBEEF-0000-4000-8000-000000000001}\LocalServer32"
+        RelatedProcesses = "svchost.exe"
+        Operation = "RegOpenKey"
+        Result = "NAME NOT FOUND"
+        Detail = "Integrity: System | Native ETW IO | RPC_Context: Interface={FEEDFACE-0000-4000-8000-000000000001} OpNum=?"
+        Integrity = "System"
+        HighestIntegrity = "System"
+        AnyPrivRead = $true
+        AnyImpersonating = $false
+        Impersonating = "Unknown"
+        WritableByLowPriv = $false
+        WritableByMediumILAdmin = $true
+        WritableByHighILAdmin = $true
+        WritableFrom = "MediumILAdmin"
+        AclSource = "registry-exact"
+    },
     [PSCustomObject]@{
         Path = "HKLM\SOFTWARE\Classes\AppID\{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
         RelatedProcesses = "dllhost.exe"
@@ -566,6 +588,35 @@ if (Test-Path $analyzerScript) {
             Write-Host "  [FAIL] Missing expected primitive: $ep" -ForegroundColor Red
             $allPassed = $false
         }
+    }
+
+    # Rev 4.3: multi-tag ladder + UAC severity ceiling
+    $uacOnly = $hc | Where-Object { $_.Path -match 'DEADBEEF-0000-4000-8000-000000000001' } | Select-Object -First 1
+    if ($null -ne $uacOnly) {
+        $uacCats = @($uacOnly.EscalationCategories)
+        if ($uacOnly.Severity -eq 'Medium' -and $uacCats -contains 'UAC_Bypass' -and $uacCats -contains 'Admin_To_System' -and $uacOnly.SeverityCapReason -eq 'UAC_Bypass_only') {
+            Write-Host "  [PASS] UAC-only lead capped at Medium with tags [$($uacCats -join ', ')]" -ForegroundColor Green
+        } else {
+            Write-Host "  [FAIL] UAC-only lead not capped/tagged as expected (Severity=$($uacOnly.Severity), Tags=$($uacCats -join ','), CapReason=$($uacOnly.SeverityCapReason))" -ForegroundColor Red
+            $allPassed = $false
+        }
+    } else {
+        Write-Host "  [FAIL] UAC-only multi-tag test lead missing from high-confidence queue" -ForegroundColor Red
+        $allPassed = $false
+    }
+
+    $multiLpe = $hc | Where-Object { $_.Path -match 'rpc_spool\.dat' } | Select-Object -First 1
+    if ($null -ne $multiLpe) {
+        $lpeCats = @($multiLpe.EscalationCategories)
+        if ($lpeCats -contains 'LPE' -and $lpeCats -contains 'UAC_Bypass' -and $lpeCats -contains 'Admin_To_System' -and [string]$lpeCats[0] -eq 'LPE') {
+            Write-Host "  [PASS] LPE lead carries full ladder [$($lpeCats -join ', ')] and is not UAC-capped" -ForegroundColor Green
+        } else {
+            Write-Host "  [FAIL] LPE lead tag ladder unexpected: [$($lpeCats -join ', ')]" -ForegroundColor Red
+            $allPassed = $false
+        }
+    } else {
+        Write-Host "  [FAIL] LPE ladder test lead (rpc_spool.dat) missing" -ForegroundColor Red
+        $allPassed = $false
     }
 
     $cgReasons = @($cg | ForEach-Object { $_.FilterReason })

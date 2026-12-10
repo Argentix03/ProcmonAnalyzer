@@ -206,8 +206,126 @@ function Get-ResearchPromptIdForCategory {
         'Proxy_Execution'  { return 'proxy' }
         'Credential_Capture' { return 'device_read' }
         'Information_Disclosure' { return 'device_read' }
+        'Persistence'      { return 'device_read' }
         default            { return 'lpe' }   # fallback
     }
+}
+
+# Ordered escalation-tag priority (index 0 = highest priority / most dangerous).
+# RCE > Sandbox > LPE > UAC > Admin -> SYSTEM > Proxy > Credential > Info.
+#
+# Why UAC sits above Admin_To_System: a UAC bypass starts from a *medium-IL
+# local admin*, while Admin_To_System starts from an already-elevated admin.
+# The lower starting principal is the more accessible boundary, so it is the
+# more dangerous lead and becomes the primary tag when both apply. The output
+# stage separately caps a lead whose top boundary is UAC at Medium (see
+# $severityOrder post-pass), because the attacker already needed an admin
+# account. Reorder this array to change the primary tag everywhere.
+$script:EscalationPriority = @(
+    'RCE_Lateral',
+    'Sandbox_Escape',
+    'LPE',
+    'UAC_Bypass',
+    'Admin_To_System',
+    'Proxy_Execution',
+    'Credential_Capture',
+    'Information_Disclosure',
+    'Persistence',
+    'Same_Level',
+    'Unknown'
+)
+
+function Get-EscalationRank {
+    param([string]$Category)
+    if ([string]::IsNullOrWhiteSpace($Category)) { return 99 }
+    $idx = [array]::IndexOf($script:EscalationPriority, $Category)
+    if ($idx -lt 0) { return 99 }
+    return $idx
+}
+
+function Sort-EscalationTags {
+    param([string[]]$Tags)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $out  = New-Object System.Collections.Generic.List[string]
+    foreach ($t in @($Tags)) {
+        if ([string]::IsNullOrWhiteSpace($t)) { continue }
+        if ($seen.Add($t)) { $out.Add($t) }
+    }
+    return @($out | Sort-Object { Get-EscalationRank $_ })
+}
+
+# Compute the full set of escalation boundaries a lead crosses, ordered by
+# $EscalationPriority (index 0 = primary). This is the multi-tag replacement for
+# the single-category Get-EscalationCategory.
+#
+# Perspective flags are independent: a LowPriv-writable path is (almost always)
+# also MediumIL-admin- and HighIL-admin-writable, so a genuine low-priv LPE
+# carries LPE + UAC_Bypass + Admin_To_System. A tag is only ever added when its
+# OWN perspective flag is set — it is never inferred from another tag — so the
+# "not every LPE implies a UAC bypass" caveat is enforced by construction.
+#
+# Families that are single-boundary by nature (coercion/RCE, LOLBin, read-side,
+# UIPI, inherited-UAC primitives) return one tag and never ladder. Non-DACL
+# pseudo-surfaces (window/process handles, device keys) carry synthetic
+# perspective flags and keep their pre-multi-tag single category.
+function Get-EscalationTags {
+    param(
+        [bool]$writableLow = $false,
+        [bool]$writableMed = $false,
+        [bool]$writableHigh = $false,
+        [bool]$writableAppContainer = $false,
+        [string]$writableFrom = 'None',
+        [string]$consumerIntegrity = 'Unknown',
+        [string]$primitive = '',
+        [bool]$anyImpersonating = $false,
+        [string]$path = '',
+        [string]$aclSource = ''
+    )
+
+    $consumerHighIL   = $consumerIntegrity -in @('High','System','Protected Process')
+    $consumerSystemTI = $consumerIntegrity -in @('System','Protected Process')
+    $consumerUnknown  = [string]::IsNullOrWhiteSpace($consumerIntegrity) -or ($consumerIntegrity -eq 'Unknown')
+
+    # ── Single-boundary primitive families ──────────────────────────────────
+    if ($primitive -in @('URL_NTLM_Coerce','Theme_NTLM_Coerce','DesktopIni_Coerce','WebShell_Plant','LNK_Hijack','Cert_Plant')) {
+        return @('RCE_Lateral')
+    }
+    if ($primitive -in @('LOLBin_Proxy','AutoRun_Persistence')) { return @('Proxy_Execution') }
+    if ($primitive -in @('CredentialFile_Readable','RegistrySecret_Readable','Hid_InputCapture_SharedTLC','Hid_InputCapture_SystemTLC','ProcessMemory_Read_CrossIL','Pipe_Client_Read')) {
+        return @('Credential_Capture')
+    }
+    if ($primitive -in @('Hid_DeviceStateLeak','ConDrv_ConsoleRead','Section_Read_CrossIL')) {
+        return @('Information_Disclosure')
+    }
+    if ($primitive -in @('Hid_CommandChannel_Write')) { return @('Persistence') }
+    # Backup semantics needs SeBackup/SeRestore (admin), regardless of the
+    # path's DACL perspective — keep the original Admin_To_System override.
+    if ($primitive -eq 'BackupSemantics_DACL_Bypass') { return @('Admin_To_System') }
+    if ($primitive -in @('COM_Hijack_HKCU','Env_Hijack_HKCU','UIPI_HighIL_MessageSink','ConDrv_InputInjection')) {
+        return @('UAC_Bypass')
+    }
+
+    # ── Non-DACL pseudo-surfaces: keep one explicit category ────────────────
+    $nonDaclAclSources = @('uipi-session-window','process-dacl','system-handle-table','handle-audit')
+    if (($path -match '^(?i)(HWND|Handle|Process|DeviceKey|Device)://') -or ($aclSource -in $nonDaclAclSources)) {
+        $single = Get-EscalationCategory -writableFrom $writableFrom -consumerIntegrity $consumerIntegrity `
+                                         -primitive $primitive -anyImpersonating $anyImpersonating
+        return @($single)
+    }
+
+    # ── DACL-backed escalation surfaces: ladder every writable perspective ──
+    $tags = New-Object System.Collections.Generic.List[string]
+    if ($writableAppContainer -and ($consumerHighIL -or $consumerIntegrity -eq 'Medium')) { $tags.Add('Sandbox_Escape') }
+    if ($writableLow  -and ($consumerHighIL -or $consumerUnknown))                     { $tags.Add('LPE') }
+    if ($writableMed  -and ($consumerHighIL -or $consumerUnknown))                     { $tags.Add('UAC_Bypass') }
+    if ($writableHigh -and ($consumerSystemTI -or $consumerUnknown))                   { $tags.Add('Admin_To_System') }
+
+    if ($tags.Count -eq 0) {
+        $single = Get-EscalationCategory -writableFrom $writableFrom -consumerIntegrity $consumerIntegrity `
+                                         -primitive $primitive -anyImpersonating $anyImpersonating
+        return @($single)
+    }
+    return @(Sort-EscalationTags -Tags $tags.ToArray())
 }
 
 # Returns the user/principal whose token actually hits the I/O. Critical for
@@ -1303,17 +1421,55 @@ foreach ($entry in $rawData) {
     # PHASE 2 (Rev 3.5) SUBSYSTEM & ETW CORRELATION RULES (Rules 13 – 20)
     # ─────────────────────────────────────────────────────────────────────────
 
-    # RULE 13: RPC Unauthenticated / Non-Impersonating Path Sink (RPC_Unauthenticated_PathSink)
+    # RULE 13: RPC Unauthenticated Path Sink (RPC_Unauthenticated_PathSink)
+    #
+    # The RPC context is a THREAD-level correlation: the parser records the last
+    # RPC event seen on a (PID,TID) and tags subsequent file/registry events on
+    # that thread. It does not prove the path came from the RPC input, so this
+    # rule must not hard-code Critical. Severity tracks the observed operation:
+    #   * privileged create/write that SUCCEEDED -> Critical (privileged write sink)
+    #   * existing path read                     -> High (read / TOCTOU / plant surface)
+    #   * path did not exist (NAME NOT FOUND)    -> High (attacker-created/redirected target)
+    # The UAC-only ceiling in the output stage then drops medium-IL-admin
+    # surfaces to Medium.
+    #
+    # A more specific rule that already fired keeps its primitive; the RPC
+    # context is appended as an annotation instead of overwriting it. (Previously
+    # this branch also overrode the lead whenever impersonation was not observed,
+    # which — on native ETW traces, where impersonation is never captured — was
+    # always. That masked precise primitives with a generic one.)
     if ((-not [string]::IsNullOrWhiteSpace($rpcContext)) -and $isSystemConsumer -and ($writableLow -or $writableMed -or $canDeleteOrReplace)) {
-        if (-not $isDirectLead -or (-not $anyImpersonating)) {
-            $severity = "Critical"
+        if (-not $isDirectLead) {
+            $rpcOpIsWrite  = ($opDirection -eq "Write" -or $anySystemWrite)
+            $rpcSucceeded  = ($result -notmatch "(?i)NOT FOUND")
+            $rpcHasOpNum   = ($rpcContext -notmatch 'OpNum=\?')
+            $rpcImpKnown   = (-not [string]::IsNullOrWhiteSpace($impersonating)) -and ($impersonating -ne "Unknown")
+            $rpcImpAbsent  = [string]::IsNullOrWhiteSpace($impersonating)
+
+            $severity = if ($rpcOpIsWrite -and $rpcSucceeded) { "Critical" } else { "High" }
             $type = "RPC Server Handler Accessing Controllable Path ($rpcContext)"
             $exploitPrimitive = "RPC_Unauthenticated_PathSink"
-            $impStatus = if ($anyImpersonating) { "impersonating caller ($impersonating)" } else { "WITHOUT impersonating caller (Pure $effectiveIntegrity execution!)" }
-            $reason = "Privileged process ($effectiveIntegrity) accessed a user-controllable path during an active RPC call [$rpcContext] $impStatus. An attacker invoking this RPC interface/OpNum can trigger privileged I/O on demand. Effective principal: $effectivePrincipal."
+
+            $impStatus = if ($rpcImpKnown) {
+                "while impersonating the caller ($impersonating)"
+            } elseif ($rpcImpAbsent) {
+                "without impersonating the caller"
+            } else {
+                "with caller impersonation not captured by this trace source (native ETW records Impersonating as Unknown, so this is not evidence of a pure-SYSTEM call)"
+            }
+            $opStatus = if ($rpcOpIsWrite) { "Privileged write/create" } else { "Privileged read" }
+            $resStatus = if ($rpcSucceeded) { "SUCCESS" } else { "Result: $result" }
+
+            $reason = "$opStatus ($resStatus) on a path writable from '$writableFrom' during an RPC-handling thread [$rpcContext] $impStatus. The correlation is thread-level, not a proven path flow: the path may be reached by the RPC handler, or merely by code that shares the thread. Treat the controllable path itself as the surface (plant / redirect / replace it and observe whether the privileged consumer acts on it). Effective principal: $effectivePrincipal."
+            if (-not $rpcHasOpNum) {
+                $reason += " OpNum was not captured — the specific method is unconfirmed, so trigger reachability still needs to be established."
+            }
+            if (-not $rpcSucceeded) {
+                $reason += " The path did not exist at the time (NAME NOT FOUND): the surface is the ability to create or redirect it, not a value the consumer already consumed."
+            }
             $isDirectLead = $true
         } else {
-            $reason += " [RPC Correlation: Triggered via $rpcContext]"
+            $reason += " [RPC Correlation: thread handled $rpcContext]"
         }
     }
 
@@ -1619,14 +1775,27 @@ foreach ($entry in $rawData) {
             $reason += " [Race window — privileged READ and WRITE on same path]"
         }
 
-        # Compute escalation category from the writability perspective and the
-        # consumer integrity. Drives downstream research-prompt routing.
-        $escalationCategory = Get-EscalationCategory `
+        # Compute the ordered escalation-tag set from every writability
+        # perspective plus the consumer integrity. [0] is the primary tag and
+        # drives the single-category fields, severity routing and the default
+        # research prompt. The remaining tags are alternative boundaries the
+        # same lead crosses (e.g. LPE + UAC_Bypass + Admin_To_System).
+        $escalationTags = @(Get-EscalationTags `
+            -writableLow $writableLow `
+            -writableMed $writableMed `
+            -writableHigh $writableHigh `
+            -writableAppContainer $writableAppContainer `
             -writableFrom $writableFrom `
             -consumerIntegrity $effectiveIntegrity `
             -primitive $exploitPrimitive `
-            -anyImpersonating $anyImpersonating
+            -anyImpersonating $anyImpersonating `
+            -path $path `
+            -aclSource $aclSource)
+        $escalationCategory = if ($escalationTags.Count -gt 0) { $escalationTags[0] } else { 'Unknown' }
         $promptId = Get-ResearchPromptIdForCategory -category $escalationCategory -primitive $exploitPrimitive
+        $promptIds = @($escalationTags | ForEach-Object {
+            Get-ResearchPromptIdForCategory -category $_ -primitive $exploitPrimitive
+        } | Select-Object -Unique)
 
         # Same_Level: writability and consumer at the same effective IL —
         # not an escalation primitive, drop to cognitive queue with hint.
@@ -1659,7 +1828,9 @@ foreach ($entry in $rawData) {
             Type = $type
             ExploitPrimitive = $exploitPrimitive
             EscalationCategory = $escalationCategory
+            EscalationCategories = $escalationTags
             ResearchPromptId = $promptId
+            ResearchPromptIds = $promptIds
             Path = $path
             Processes = $procs
             Operations = $operations
@@ -2128,6 +2299,55 @@ foreach ($bkv in $burstBuckets.GetEnumerator()) {
     }
 }
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# MULTI-TAG NORMALISATION + UAC SEVERITY CEILING
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# Leads produced by the enrichers (system_permissions_audit DirectLeads,
+# read-surface / device audits) carry a single EscalationCategory. Promote it to
+# the ordered array shape so every downstream consumer sees one schema.
+foreach ($lead in $dedupedLeads) {
+    $cats = @($lead.EscalationCategories | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    if ($cats.Count -eq 0) {
+        $single = [string]$lead.EscalationCategory
+        if (-not [string]::IsNullOrWhiteSpace($single)) { $cats = @($single) }
+    }
+    if ($cats.Count -eq 0) { continue }
+
+    Add-Member -InputObject $lead -NotePropertyName 'EscalationCategories' -NotePropertyValue @($cats) -Force
+    Add-Member -InputObject $lead -NotePropertyName 'EscalationCategory'   -NotePropertyValue ([string]$cats[0]) -Force
+
+    $prim = [string]$lead.ExploitPrimitive
+    $ids  = @($cats | ForEach-Object { Get-ResearchPromptIdForCategory -category ([string]$_) -primitive $prim } | Select-Object -Unique)
+    Add-Member -InputObject $lead -NotePropertyName 'ResearchPromptIds' -NotePropertyValue @($ids) -Force
+    if ([string]::IsNullOrWhiteSpace([string]$lead.ResearchPromptId) -and $ids.Count -gt 0) {
+        Add-Member -InputObject $lead -NotePropertyName 'ResearchPromptId' -NotePropertyValue ([string]$ids[0]) -Force
+    }
+}
+
+# Severity ceiling for admin-start (UAC) surfaces. A lead whose boundary set is
+# UAC_Bypass (possibly alongside Admin_To_System — the same DACL seen from high
+# IL) starts from a medium-IL local admin. The attacker already holds an admin
+# account, so this is not "NO SPECIAL PRIVILEGES REQUIRED" and is capped at
+# Medium. A lead that also crosses a lower-privilege boundary (LPE / Sandbox /
+# RCE) is not capped. The cap is applied to every lead source, after rules have
+# set their own severity, so no individual rule can bypass it.
+$uacCapApplied = 0
+foreach ($lead in $dedupedLeads) {
+    $cats = @($lead.EscalationCategories)
+    if (-not ($cats -contains 'UAC_Bypass')) { continue }
+    if (($cats -contains 'LPE') -or ($cats -contains 'Sandbox_Escape') -or ($cats -contains 'RCE_Lateral')) { continue }
+
+    $cur = [string]$lead.Severity
+    if ($severityOrder[$cur] -le $severityOrder['High']) {
+        $lead.Severity = 'Medium'
+        $lead.DetailedReason = [string]$lead.DetailedReason + " [Severity capped: $cur -> Medium — UAC-only escalation boundary (starts from a medium-IL local admin); no lower-privilege LPE/Sandbox boundary crossed]"
+        Add-Member -InputObject $lead -NotePropertyName 'SeverityCappedFrom' -NotePropertyValue $cur -Force
+        Add-Member -InputObject $lead -NotePropertyName 'SeverityCapReason' -NotePropertyValue 'UAC_Bypass_only' -Force
+        $uacCapApplied++
+    }
+}
+
 $sortedLeads = @($dedupedLeads)
 $cognitiveArr = @($cognitiveQueue)
 
@@ -2163,6 +2383,8 @@ Write-Host "    Escalation Category Breakdown:" -ForegroundColor Cyan
 foreach ($stat in $categoryStats) {
     Write-Host "       $($stat.Name): $($stat.Count)" -ForegroundColor White
 }
+$multiTagCount = @($sortedLeads | Where-Object { @($_.EscalationCategories).Count -gt 1 }).Count
+Write-Host "       (multi-tag leads: $multiTagCount; UAC-only severities capped at Medium: $uacCapApplied)" -ForegroundColor Gray
 Write-Host ""
 Write-Host "    Writable-From Perspective Breakdown:" -ForegroundColor Cyan
 foreach ($stat in $writableFromStats) {

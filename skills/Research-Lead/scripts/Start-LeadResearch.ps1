@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
     Optional final-stage helper that prepares per-lead Execution_Lead_N\
@@ -157,7 +157,7 @@ Write-Host "Candidate leads at or above [$MinSeverity] (showing $($filtered.Coun
 $filtered | Format-Table @{N='Severity';E={$_.Severity};A='Left'},
                          @{N='Primitive';E={$_.ExploitPrimitive};A='Left'},
                          @{N='Path';E={ if ($_.Path.Length -gt 70) { $_.Path.Substring(0,67) + '...' } else { $_.Path } };A='Left'},
-                         @{N='Prompt';E={ Get-ResearchPromptForPrimitive -Primitive $_.ExploitPrimitive };A='Left'} |
+                         @{N='Prompt';E={ Get-ResearchPromptForLead -Lead $_ };A='Left'} |
                          Out-String -Width 200 | Write-Host
 
 # ── Gate ──────────────────────────────────────────────────────────────────────
@@ -219,14 +219,30 @@ foreach ($lead in $filtered) {
     $leadDir = Join-Path $OutputRoot ("Execution_Lead_{0}" -f $idx)
     if (-not (Test-Path $leadDir)) { New-Item -ItemType Directory -Force -Path $leadDir | Out-Null }
 
-    $promptFile = Get-ResearchPromptForPrimitive -Primitive $lead.ExploitPrimitive
+    $promptFile = Get-ResearchPromptForLead -Lead $lead
     $promptAbs  = Join-Path $projectRoot $promptFile
     $svMatch    = $staticVerifyMap["$($lead.ExploitPrimitive)|$($lead.Path)"]
+
+    # Full tag set for reference; only the primary tag is researched
+    # automatically (lower-severity tags are reachable variants of the same
+    # surface, not separate leads).
+    $leadCats = @($lead.EscalationCategories | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    if ($leadCats.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$lead.EscalationCategory)) {
+        $leadCats = @([string]$lead.EscalationCategory)
+    }
+    $allPrompts = @($leadCats | ForEach-Object {
+        [ordered]@{
+            Category = [string]$_
+            File     = (Get-ResearchPromptForCategory -Category ([string]$_))
+        }
+    })
 
     $manifest = [ordered]@{
         LeadIndex          = $idx
         Severity           = $lead.Severity
         ExploitPrimitive   = $lead.ExploitPrimitive
+        EscalationCategory = if ($leadCats.Count -gt 0) { [string]$leadCats[0] } else { '' }
+        EscalationCategories = @($leadCats)
         Type               = $lead.Type
         Path               = $lead.Path
         Processes          = $lead.Processes
@@ -244,9 +260,11 @@ foreach ($lead in $filtered) {
         Timestamp          = $lead.Timestamp
         StaticVerification = $svMatch
         ResearchPrompt     = @{
+            Category     = if ($leadCats.Count -gt 0) { [string]$leadCats[0] } else { '' }
             File         = $promptFile
             AbsolutePath = $promptAbs
             Exists       = (Test-Path $promptAbs)
+            AllPrompts   = @($allPrompts)
         }
         Snapshot           = $Snapshot
         GuiDriver          = $GuiDriver
@@ -275,6 +293,7 @@ foreach ($lead in $filtered) {
 
 **Severity:** $($lead.Severity)
 **Exploit Primitive:** ``$($lead.ExploitPrimitive)``
+**Escalation Boundaries:** $(if ($leadCats.Count -gt 0) { ($leadCats -join ' > ') + ' (primary first)' } else { 'Unknown' })
 **Path:** ``$($lead.Path)``
 **Effective Principal:** $($lead.EffectivePrincipal)
 $staticMdSection
@@ -303,6 +322,7 @@ Required deliverables (per the prompt's section 7 / 10 / 8 depending on family):
         Path     = $lead.Path
         Primitive = $lead.ExploitPrimitive
         Severity = $lead.Severity
+        Categories = @($leadCats)
         Folder   = $leadDir
         Prompt   = $promptFile
         Status   = 'staged'

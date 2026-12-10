@@ -124,63 +124,101 @@ while ($null -ne ($line = $reader.ReadLine())) {
     $LineCount++
 
     if ($line.StartsWith("Microsoft-Windows-Kernel-Process")) {
-        if ($line -match '([^\\,"]+\.exe)') {
-            $exeName = $matches[1]
-            $blocks = $line -split ","
-            if ($blocks.Count -gt 9) {
-                try {
-                    $procPid = [Convert]::ToInt32($blocks[9].Trim(), 16).ToString()
-                    if (-not $ProcessMap.ContainsKey($procPid)) {
-                        $ProcessMap[$procPid] = [PSCustomObject]@{ "ProcessName" = $exeName; "Integrity" = "Medium" }
-                    }
-                } catch {}
+        $blocks = $line -split ","
+        $procPid = $null
+        if ($blocks.Count -gt 9) {
+            try { $procPid = [Convert]::ToInt32($blocks[9].Trim(), 16).ToString() } catch {}
+        }
+        if ($null -ne $procPid) {
+            $procTask = if ($blocks.Count -gt 3) { "$($blocks[1]) $($blocks[2]) $($blocks[3])" } else { "" }
+            if ($procTask -match '(?i)\b(stop|end|exit|terminate)\b') {
+                # Process exited: drop every per-thread correlation keyed to its
+                # threads so the pooled-thread PID/TID cannot be reused and
+                # inherit a stale RPC/COM/WMI context.
+                foreach ($ctx in @($ThreadRpcContext.Keys)) { if ($ctx.StartsWith("${procPid}:")) { [void]$ThreadRpcContext.Remove($ctx) } }
+                foreach ($ctx in @($ThreadComContext.Keys)) { if ($ctx.StartsWith("${procPid}:")) { [void]$ThreadComContext.Remove($ctx) } }
+                foreach ($ctx in @($ThreadWmiContext.Keys)) { if ($ctx.StartsWith("${procPid}:")) { [void]$ThreadWmiContext.Remove($ctx) } }
+                [void]$PidWmiContext.Remove($procPid)
+            } elseif ($line -match '([^\\,"]+\.exe)') {
+                $exeName = $matches[1]
+                if (-not $ProcessMap.ContainsKey($procPid)) {
+                    $ProcessMap[$procPid] = [PSCustomObject]@{ "ProcessName" = $exeName; "Integrity" = "Medium" }
+                }
             }
         }
         continue
     }
 
-    # Track per-(PID,TID) RPC server call context
+    # Track per-(PID,TID) RPC server call context.
+    # IMPORTANT: this is a *live call* context, not a permanent thread label.
+    # It must be removed when the provider reports the call ending; otherwise a
+    # single call taints every later file/registry event on that pooled thread
+    # (the svchost case: thousands of unrelated registry probes get an
+    # RPC_Context and become "RPC Server Handler" leads). Best-effort: some
+    # provider configurations emit only a single Call event, in which case the
+    # context is overwritten by the next call on that thread and the analyzer
+    # treats the correlation as thread-level evidence, not a proven path flow.
     if ($line.StartsWith("Microsoft-Windows-RPC") -or $line.StartsWith("{6ad52b32-d609-4be9-ae07-ce8dae937e39}")) {
         $blocks = $line -split ","
         if ($blocks.Count -gt 10) {
             try {
                 $rPid = [Convert]::ToInt32($blocks[9].Trim(), 16).ToString()
                 $rTid = [Convert]::ToInt32($blocks[10].Trim(), 16).ToString()
-                $ifUuid = if ($line -match '(\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?)') { $matches[1] } else { "UnknownInterface" }
-                $opNum  = if ($line -match '(?i)(?:OpNum|ProcNum)[=:\s"]+([0-9xXa-fA-F]+)') { $matches[1] } else { "?" }
-                $ThreadRpcContext["${rPid}:${rTid}"] = "Interface=$ifUuid OpNum=$opNum"
-            } catch {}
-        }
-        continue
-    }
-
-    # Track per-(PID,TID) COM runtime activation / call context
-    if ($line.StartsWith("Microsoft-Windows-COMRuntime") -or $line.StartsWith("{bf406804-6afa-46e7-8a48-6c357e1d6d61}")) {
-        $blocks = $line -split ","
-        if ($blocks.Count -gt 10) {
-            try {
-                $cPid = [Convert]::ToInt32($blocks[9].Trim(), 16).ToString()
-                $cTid = [Convert]::ToInt32($blocks[10].Trim(), 16).ToString()
-                if ($line -match '(\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})') {
-                    $ThreadComContext["${cPid}:${cTid}"] = "CLSID=$($matches[1])"
+                $threadKey = "${rPid}:${rTid}"
+                $rpcTask = if ($blocks.Count -gt 3) { "$($blocks[1]) $($blocks[2]) $($blocks[3])" } else { "" }
+                if ($rpcTask -match '(?i)\b(stop|end|complete|return|close)\b') {
+                    [void]$ThreadRpcContext.Remove($threadKey)
+                } else {
+                    $ifUuid = if ($line -match '(\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?)') { $matches[1] } else { "UnknownInterface" }
+                    $opNum  = if ($line -match '(?i)(?:OpNum|ProcNum)[=:\s"]+([0-9xXa-fA-F]+)') { $matches[1] } else { "?" }
+                    $ThreadRpcContext[$threadKey] = "Interface=$ifUuid OpNum=$opNum"
                 }
             } catch {}
         }
         continue
     }
 
-    # Track WMI-Activity namespace / provider context
+    # Track per-(PID,TID) COM runtime activation / call context. Same lifecycle
+    # rule as RPC: clear it when the activation/call ends instead of leaving it
+    # attached to the thread forever.
+    if ($line.StartsWith("Microsoft-Windows-COMRuntime") -or $line.StartsWith("{bf406804-6afa-46e7-8a48-6c357e1d6d61}")) {
+        $blocks = $line -split ","
+        if ($blocks.Count -gt 10) {
+            try {
+                $cPid = [Convert]::ToInt32($blocks[9].Trim(), 16).ToString()
+                $cTid = [Convert]::ToInt32($blocks[10].Trim(), 16).ToString()
+                $cThreadKey = "${cPid}:${cTid}"
+                $comTask = if ($blocks.Count -gt 3) { "$($blocks[1]) $($blocks[2]) $($blocks[3])" } else { "" }
+                if ($comTask -match '(?i)\b(stop|end|complete|return|close|release)\b') {
+                    [void]$ThreadComContext.Remove($cThreadKey)
+                } elseif ($line -match '(\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})') {
+                    $ThreadComContext[$cThreadKey] = "CLSID=$($matches[1])"
+                }
+            } catch {}
+        }
+        continue
+    }
+
+    # Track WMI-Activity namespace / provider context. The thread context is
+    # cleared when the operation reports completion; the per-PID host context is
+    # a process property and is kept for the life of the process.
     if ($line.StartsWith("Microsoft-Windows-WMI-Activity") -or $line.StartsWith("{1418ef04-b0b4-4623-bf7e-d74ab47bbbd3}")) {
         $blocks = $line -split ","
         if ($blocks.Count -gt 10) {
             try {
                 $wPid = [Convert]::ToInt32($blocks[9].Trim(), 16).ToString()
                 $wTid = [Convert]::ToInt32($blocks[10].Trim(), 16).ToString()
-                $ns = if ($line -match '(?i)(ROOT\\[A-Za-z0-9_\\]+)') { $matches[1] } else { "ROOT\CIMV2" }
-                $prov = if ($line -match '(?i)ProviderName[=:\s"]+([^",\r\n]+)') { $matches[1].Trim() } else { "" }
-                $wmiTag = if ($prov) { "Namespace=$ns Provider=$prov" } else { "Namespace=$ns" }
-                $ThreadWmiContext["${wPid}:${wTid}"] = $wmiTag
-                $PidWmiContext[$wPid] = $wmiTag
+                $wThreadKey = "${wPid}:${wTid}"
+                $wmiTask = if ($blocks.Count -gt 3) { "$($blocks[1]) $($blocks[2]) $($blocks[3])" } else { "" }
+                if ($wmiTask -match '(?i)\b(stop|end|complete|return|close)\b') {
+                    [void]$ThreadWmiContext.Remove($wThreadKey)
+                } else {
+                    $ns = if ($line -match '(?i)(ROOT\\[A-Za-z0-9_\\]+)') { $matches[1] } else { "ROOT\CIMV2" }
+                    $prov = if ($line -match '(?i)ProviderName[=:\s"]+([^",\r\n]+)') { $matches[1].Trim() } else { "" }
+                    $wmiTag = if ($prov) { "Namespace=$ns Provider=$prov" } else { "Namespace=$ns" }
+                    $ThreadWmiContext[$wThreadKey] = $wmiTag
+                    $PidWmiContext[$wPid] = $wmiTag
+                }
             } catch {}
         }
         continue
