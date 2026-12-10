@@ -37,3 +37,7 @@ ROGLiveService-LPE-leads.md
 verified-leads/
 183723319.png
 test_upload.js
+
+# IDA workspaces / disassembly artifacts (host-specific, large)
+_ida/
+ida_*
