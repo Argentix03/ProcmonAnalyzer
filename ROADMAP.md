@@ -582,6 +582,23 @@ flowchart TD
 - **P4 - `USB_Research_Prompt.md`.** Descriptor fuzzing, HID injection, DFU/vendor-channel abuse, hub/port swap, redirector abuse - registered in the prompt catalog like the other six.
 
 **Exit criteria:** P1 catalog on the host; P2 decodes a 10-second bus capture with device/endpoint/transfer fields; P3 produces at least one vendor-channel lead on the K55 MI_01 control channel with a clean negative on the mouse; no payload leakage by default.
+
+### 8.4 Phase 6 - Bluetooth & WLAN inventory (skeleton shipped)
+
+**Status: skeleton shipped (`Get-WirelessInventory.ps1`).** Read-only, no trace, degrades to empty instead of failing.
+
+- **Bluetooth:** adapters, paired/connected devices, transport (classic vs LE), service class (HID, HID-over-GATT, A2DP, AVRCP, OBEX, SPP, ...) and a stable `DeviceKey`. BT HID devices already flow through the HID layer, so they are probed and handle-audited like USB; the inventory adds bond/service context.
+- **DeviceKey fix (shipped):** the key parsers only understood USB-style `VID_1B1C&PID_1B3D`. BT uses `VID&0002054C_PID&0F1E`, `DEV_VID&02046D_PID&B019` and `DEV_<MAC>`; all three parsers (probe, handle audit, trace parser) now emit `BT:VID&..._PID&...` / `BT:DEV_<MAC>`. Without this a BT mirror keyboard would have been catalogued keyless and mis-classified as non-mirror.
+- **WLAN:** interfaces (state/SSID/BSSID/auth/cipher) and saved profiles (SSID, authentication, cipher, key presence, auto-connect). **Key material is never read** - only `KeyPresent`. Code-complete but untested on this host (no WLAN adapter); empty arrays plus a Note, fix-forward when real gear is attached.
+- **Known limits:** BT service GUIDs are a curated subset; WLAN profile XML parsing depends on admin readability of `C:\ProgramData\Microsoft\Wlansvc\Profiles`.
+
+### 8.5 Phase 7 - Bluetooth & WLAN behaviour trace (planned)
+
+**Status: PLANNED.** Opt-in providers: `BTH-BTHPORT`, `BTH-BTHUSB`, `Bluetooth-Policy`, `Bluetooth-BthLEPrepairing`, `WLAN-AutoConfig`, `WLAN-Driver`, `NWiFi`, `WlanConn`. Events: pair/connect/disconnect, service activation, LE enumeration, association/roaming, 802.1X authentication. Device-level, no PID (same evidence class as USB); correlate with the Phase 6 inventory rather than merging into process attribution. No HCI/RF payloads - that needs hardware sniffing.
+
+### 8.6 Phase 8 - Packet-level wireless/BT (out of scope)
+
+Monitor mode / HCI sniffing (deauth floods, evil-twin BSSID analysis, PMKID capture, BT pairing sniffing) requires special drivers or hardware (nRF, Ubertooth, monitor-mode NICs). External tooling; this project stays at the Windows telemetry/inventory layer.
 ---
 
 ## 9. Backlog - Miscellaneous Scans (active, opt-in side feature)

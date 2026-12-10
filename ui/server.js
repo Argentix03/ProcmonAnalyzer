@@ -675,6 +675,7 @@ const RESEARCH_PROMPTS = [
         id: 'lpe',
         title: 'LPE (Local Privilege Escalation)',
         file: 'LPE_Research_Prompt.md',
+        categories: ['LPE'],
         description: 'Reparse-point / REG_LINK / NTLM-coercion / oplock-junction primitives — medium IL → SYSTEM chains via privileged consumers of user-controllable namespaces.',
         primitives: [
             'SMB_Coercion', 'Oplock_ArbitraryWrite', 'Pipe_Plant_Redirect', 'Pipe_Hijack',
@@ -694,6 +695,7 @@ const RESEARCH_PROMPTS = [
         id: 'sandbox_escape',
         title: 'Sandbox Escape (AppContainer / LPAC / Low-IL)',
         file: 'SandboxEscape_Research_Prompt.md',
+        categories: ['Sandbox_Escape'],
         description: 'AppContainer (S-1-15-2-1), LPAC (S-1-15-2-2), Capability SID (S-1-15-3-*), and Low-IL escape surfaces into Medium/High/System consumers.',
         primitives: ['AppContainer_Sandbox_Escape']
     },
@@ -701,6 +703,7 @@ const RESEARCH_PROMPTS = [
         id: 'uac',
         title: 'UAC Bypass',
         file: 'UAC_Bypass_Research_Prompt.md',
+        categories: ['UAC_Bypass'],
         description: 'Auto-elevating Microsoft binaries that consume user-controllable HKCU keys / env vars / per-user COM registrations, plus UIPI High-IL interactive window sinks.',
         primitives: ['COM_Hijack_HKCU', 'Env_Hijack_HKCU', 'UIPI_HighIL_MessageSink']
     },
@@ -708,6 +711,7 @@ const RESEARCH_PROMPTS = [
         id: 'rce_lateral',
         title: 'RCE / Lateral Movement',
         file: 'RCE_LateralMovement_Research_Prompt.md',
+        categories: ['RCE_Lateral'],
         description: 'NTLM coercion + relay, credential capture, deserialization sinks, framework-config poisoning, web-shell planting.',
         primitives: ['URL_NTLM_Coerce', 'Theme_NTLM_Coerce', 'DesktopIni_Coerce', 'WebShell_Plant', 'LNK_Hijack', 'Cert_Plant']
     },
@@ -715,6 +719,7 @@ const RESEARCH_PROMPTS = [
         id: 'proxy',
         title: 'Proxy Execution / LOLBins',
         file: 'ProxyExecution_LOLBin_Research_Prompt.md',
+        categories: ['Proxy_Execution'],
         description: 'Living-off-the-Land binary abuse: signed Microsoft binaries parsing writable files in ways that yield code execution past WDAC / AppLocker / SAC.',
         primitives: ['LOLBin_Proxy', 'AutoRun_Persistence']
     },
@@ -722,6 +727,7 @@ const RESEARCH_PROMPTS = [
         id: 'admin_kernel',
         title: 'Admin → SYSTEM / Kernel',
         file: 'AdminToSystemKernel_Research_Prompt.md',
+        categories: ['Admin_To_System'],
         description: 'High-IL admin → SYSTEM token, and SYSTEM → kernel primitives. Service hijacks, IFEO/AeDebug, scheduled-task plant, BYOVD, kernel device IOCTL surfaces.',
         primitives: ['Service_BinaryPath', 'IFEO_Debugger', 'AeDebug', 'ScheduledTask_Plant', 'Kernel_Device_IOCTL_Surface']
     },
@@ -729,6 +735,7 @@ const RESEARCH_PROMPTS = [
         id: 'device_read',
         title: 'Read-Side Disclosure (Input Capture / Credentials / Device Reads)',
         file: 'DeviceRead_Research_Prompt.md',
+        categories: ['Credential_Capture', 'Information_Disclosure', 'Persistence'],
         description: 'Read-side primitives: readable credential files/registry values, HID vendor-collection key-state mirrors, OS-exclusive HID invariant breaks, PROCESS_VM_READ cross-IL, console injection and shared sections. Escalates by credential reuse, not code execution.',
         primitives: [
             'CredentialFile_Readable', 'RegistrySecret_Readable',
@@ -748,6 +755,7 @@ const ENRICH_SCRIPTS = {
     catalog: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Probe-HidSurface.ps1'),
     handles: DEVICE_HANDLE_SCRIPT,
     readSurfaces: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'EnrichReadSurfaces.ps1'),
+    wireless: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Get-WirelessInventory.ps1'),
     systemPermissions: path.join(ROOT_DIR, 'skills', 'Enrich-SystemPermissions', 'scripts', 'EnrichSystemPermissions.ps1')
 };
 
@@ -767,6 +775,7 @@ function runEnrichment(dir, opts) {
     step('hid_catalog', ENRICH_SCRIPTS.catalog, ['-OutputPath', path.join(dir, 'hid_device_catalog.json'), '-Silent'], 120000);
     step('device_handles', ENRICH_SCRIPTS.handles, ['-OutputPath', path.join(dir, 'device_handles.json'), '-DeviceCatalogPath', path.join(dir, 'hid_device_catalog.json'), '-TimeoutSeconds', '120', '-Silent'], 200000);
     step('read_surfaces', ENRICH_SCRIPTS.readSurfaces, ['-OutputPath', path.join(dir, 'read_surfaces_audit.json'), '-Silent'], 180000);
+    step('wireless_inventory', ENRICH_SCRIPTS.wireless, ['-OutputPath', path.join(dir, 'wireless_inventory.json'), '-Silent'], 120000);
     if (opts && opts.systemPermissions) {
         step('system_permissions', ENRICH_SCRIPTS.systemPermissions, ['-OutputPath', path.join(dir, 'system_permissions_audit.json'), '-SkipWmi', '-Silent'], 180000);
     }
@@ -813,7 +822,7 @@ app.get('/api/read-surfaces', (req, res) => {
     dirs.push(ROOT_DIR);
     const feeds = {};
     for (const dir of dirs) {
-        for (const name of ['read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json', 'hid_device_catalog.json', 'device_handles.json']) {
+        for (const name of ['read_surfaces_audit.json', 'device_read_surfaces.json', 'read_surfaces.json', 'hid_device_catalog.json', 'device_handles.json', 'wireless_inventory.json']) {
             if (feeds[name]) continue;
             const filePath = path.join(dir, name);
             if (!fs.existsSync(filePath)) continue;
@@ -847,6 +856,7 @@ app.get('/api/research-prompts', (req, res) => {
             title: p.title,
             file: p.file,
             description: p.description,
+            categories: p.categories || [],
             primitives: p.primitives,
             available: fs.existsSync(filePath)
         };
@@ -876,17 +886,58 @@ app.get('/api/research-prompts/:id', (req, res) => {
 
 // API: Map an ExploitPrimitive (or list of them) → the best matching prompt id.
 // Used by the UI's "open research prompt for this lead" button.
+//
+// Multi-tag leads pass `categories` (ordered, primary first). Category routing
+// wins because it is what the analyzer/Research-Lead pipeline uses; the
+// primitive map is kept as a fallback for single-tag producers and older JSON.
 app.post('/api/research-prompts/match', (req, res) => {
-    const { primitive } = req.body || {};
-    if (!primitive) return res.status(400).json({ error: 'Missing primitive' });
+    const { primitive, categories } = req.body || {};
+    const catList = Array.isArray(categories)
+        ? categories.map(c => String(c || '').trim()).filter(Boolean)
+        : [];
+    if (!primitive && catList.length === 0) {
+        return res.status(400).json({ error: 'Missing primitive or categories' });
+    }
 
-    const target = String(primitive).trim();
-    const match = RESEARCH_PROMPTS.find(p => p.primitives.includes(target));
-    if (match) return res.json({ success: true, id: match.id, title: match.title });
+    const matches = [];
+    for (const cat of catList) {
+        const entry = RESEARCH_PROMPTS.find(p => (p.categories || []).includes(cat));
+        if (!entry) continue;
+        if (matches.some(m => m.id === entry.id)) continue;
+        matches.push({ category: cat, id: entry.id, title: entry.title, file: entry.file });
+    }
+
+    if (matches.length > 0) {
+        return res.json({
+            success: true,
+            matches,
+            id: matches[0].id,
+            title: matches[0].title,
+            fallback: false
+        });
+    }
+
+    const target = String(primitive || '').trim();
+    const byPrimitive = target ? RESEARCH_PROMPTS.find(p => p.primitives.includes(target)) : null;
+    if (byPrimitive) {
+        return res.json({
+            success: true,
+            matches: [{ category: catList[0] || null, id: byPrimitive.id, title: byPrimitive.title, file: byPrimitive.file }],
+            id: byPrimitive.id,
+            title: byPrimitive.title,
+            fallback: false
+        });
+    }
 
     // Fallback: LPE prompt is the universal default for ambiguous leads.
     const fallback = RESEARCH_PROMPTS.find(p => p.id === 'lpe');
-    res.json({ success: true, id: fallback.id, title: fallback.title, fallback: true });
+    res.json({
+        success: true,
+        matches: [{ category: catList[0] || null, id: fallback.id, title: fallback.title, file: fallback.file }],
+        id: fallback.id,
+        title: fallback.title,
+        fallback: true
+    });
 });
 
 // --- RESEARCH-LEAD SKILL API ---

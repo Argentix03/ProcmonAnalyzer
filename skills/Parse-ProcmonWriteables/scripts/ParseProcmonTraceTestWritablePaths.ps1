@@ -2583,6 +2583,8 @@ foreach ($canonical in $canonicalPaths) {
     if ($displayPath -match '(?i)(^\\\\\?\\HID#|^HID#|^\\Device\\(?!HarddiskVolume|NamedPipe|Mup))') {
         $devKey = ''
         if ($displayPath -match '(?i)(VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(&MI_[0-9A-F]{2})?(&COL[0-9A-F]{2})?)') { $devKey = $matches[1].ToUpperInvariant() }
+        elseif ($displayPath -match '(?i)VID&([0-9A-F]{6,8})_PID&([0-9A-F]{4})') { $devKey = 'BT:VID&' + $matches[1].ToUpperInvariant() + '_PID&' + $matches[2].ToUpperInvariant() }
+        elseif ($displayPath -match '(?i)(?:DEV_|_)([0-9A-F]{12})(?:\\|$)') { $devKey = 'BT:DEV_' + $matches[1].ToUpperInvariant() }
         $deviceAccess.Add([PSCustomObject]@{
             Path              = $displayPath
             DeviceKey         = $devKey

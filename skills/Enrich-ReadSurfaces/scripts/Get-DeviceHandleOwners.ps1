@@ -307,6 +307,8 @@ foreach ($e in $entries) {
     $devKey = ''
     if ($deviceMap.ContainsKey($e.Name)) { $devKey = $deviceMap[$e.Name] }
     elseif ($e.Name -match '(?i)(VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(&MI_[0-9A-F]{2})?(&COL[0-9A-F]{2})?)') { $devKey = $matches[1].ToUpperInvariant() }
+    elseif ($e.Name -match '(?i)VID&([0-9A-F]{6,8})_PID&([0-9A-F]{4})') { $devKey = 'BT:VID&' + $matches[1].ToUpperInvariant() + '_PID&' + $matches[2].ToUpperInvariant() }
+    elseif ($e.Name -match '(?i)(?:DEV_|_)([0-9A-F]{12})(?:\\|$)') { $devKey = 'BT:DEV_' + $matches[1].ToUpperInvariant() }
     $read  = (($e.Access -band 0x1) -ne 0) -or (($e.Access -band 0x20000) -ne 0) -or (($e.Access -band 0x80000000) -ne 0) -or (($e.Access -band 0x100000) -ne 0)
     $write = (($e.Access -band 0x2) -ne 0) -or (($e.Access -band 0x40000000) -ne 0)
     $handles.Add([PSCustomObject]@{

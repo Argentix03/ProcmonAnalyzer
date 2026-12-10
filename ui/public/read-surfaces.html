@@ -59,6 +59,35 @@ function renderFeed(name, feed) {
   let html = '<section><h2>' + esc(name) + '</h2>';
   if (feed && feed.error) { return html + '<p class="empty">Parse error: ' + esc(feed.error) + '</p></section>'; }
 
+  // Bluetooth / WLAN inventory (read-only host state).
+  if (feed && feed.Bluetooth && feed.Wlan) {
+    const bt = feed.Bluetooth.Devices || [];
+    const prof = feed.Wlan.Profiles || [];
+    const ifs = feed.Wlan.Interfaces || [];
+    html += '<div class="counts">' + bt.length + ' Bluetooth device(s), ' + ifs.length + ' WLAN interface(s), ' + prof.length + ' profile(s)</div>';
+    if (bt.length) {
+      html += '<h3 style="font-size:12px;color:#8b95a7;margin:14px 0 6px;">Bluetooth</h3>';
+      html += table(bt, [
+        { label: 'Name', render: r => esc(r.Name) },
+        { label: 'Transport', render: r => esc(r.Transport) },
+        { label: 'Service', render: r => esc(r.Service || '') },
+        { label: 'Device', cls: 'path', render: r => esc(r.DeviceKey || r.InstanceId) }
+      ]);
+    }
+    if (prof.length) {
+      html += '<h3 style="font-size:12px;color:#8b95a7;margin:14px 0 6px;">WLAN profiles</h3>';
+      html += table(prof, [
+        { label: 'SSID', render: r => esc(r.SSID) },
+        { label: 'Auth', render: r => esc(r.Authentication) },
+        { label: 'Cipher', render: r => esc(r.Cipher) },
+        { label: 'Key', render: r => (r.KeyPresent === true ? 'present' : r.KeyPresent === false ? 'absent' : '') },
+        { label: 'Auto-connect', render: r => (r.AutoConnect === true ? 'yes' : r.AutoConnect === false ? 'no' : '') }
+      ]);
+    }
+    const notes = feed.Notes || [];
+    if (notes.length) html += '<p class="empty">' + notes.map(esc).join('<br>') + '</p>';
+    return html + '<details><summary>Raw JSON</summary><pre>' + esc(JSON.stringify(feed, null, 2)) + '</pre></details></section>';
+  }
   // HID device-handle audit: who holds a device handle right now (point-in-time).
   if (feed && Array.isArray(feed.DeviceHandles)) {
     const rows = feed.DeviceHandles;
