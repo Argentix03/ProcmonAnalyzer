@@ -12,13 +12,15 @@ It is built specifically to *not* miss good leads and *not* spam you with the we
 
 1. **Capture** — Procmon CSV (or `NativeTrace.ps1` ETW capture, included).
 2. **Parse** (`Parse-ProcmonWriteables` skill) — best-event scoring per path; capture SQOS, Open Reparse Point, Open Link, Impersonating, Operations[]; canonicalize paths; filter self-trace contamination. **Classifies each path against three writability perspectives** (LowPriv / MediumILAdmin / HighILAdmin) so downstream rules don't conflate "low-priv can plant here" with "an admin running the parser can plant here".
-3. **Analyze** (`Analyze-ExecutionLeads` skill) — heuristic primitives + cognitive queue. Each lead carries an `EscalationCategory` (LPE / UAC_Bypass / Admin_To_System / RCE_Lateral / Proxy_Execution) computed from the writability perspective + consumer integrity. Suppresses Paging-I/O / kernel attribution, demotes `Open Reparse Point`/`Open Link` always-set, drops user-only-consumer and same-IL noise, gates LOLBin matches by extension.
-4. **Triage in UI** — sortable lead lists with category and perspective filters; per-lead modal showing effective principal, escalation category, writable-from perspective, and the matched research prompt.
+3. **Analyze** (`Analyze-ExecutionLeads` skill) — heuristic primitives + cognitive queue. Each lead carries an ordered `EscalationCategories` set (LPE / UAC_Bypass / Admin_To_System / RCE_Lateral / Proxy_Execution / Sandbox_Escape / read-side) computed from every writability perspective + consumer integrity: a low-priv LPE that is also writable by an admin carries `["LPE","UAC_Bypass","Admin_To_System"]`, and the first entry is the primary tag. A lead whose highest boundary is `UAC_Bypass` is severity-capped at **Medium** (the attacker already needed a local admin). Suppresses Paging-I/O / kernel attribution, demotes `Open Reparse Point`/`Open Link` always-set, drops user-only-consumer and same-IL noise, gates LOLBin matches by extension. `RPC_Context` is treated as a thread-level correlation, not proof of path flow: severity follows the observed operation (privileged write/create → Critical, read / missing target → High).
+4. **Triage in UI** — sortable lead lists with category (matches any tag) and perspective filters; per-lead modal showing effective principal, the ordered escalation boundaries, and a **multi-choice list of matching research prompts** (primary first).
 5. **Research** *(optional, gated)* — `Research-Lead` skill stages per-lead workspaces and dispatches a research subagent against the matching prompt. **Destructive**: confirmed snapshotted-VM only.
 
 ## Features
 
 - **Best-event scoring** — a single SYSTEM `WriteFile` is no longer buried by 100 prior `QueryDirectory` reads on the same path.
+- **Multi-tag escalation** — a lead can cross more than one boundary (an LPE reachable from a standard user is also a UAC bypass and an admin→SYSTEM surface). The ordered tag set is exposed on every lead; the UI offers one research prompt per tag, while the automatic research pipeline uses only the primary (highest-priority) tag.
+- **Severity that matches the boundary** — UAC-only leads are capped at Medium (they start from a local admin), and the RPC path-sink rule rates by observed operation instead of hard-coding Critical.
 - **Effective-principal disclosure** — every lead states whose NTLMv2 hits the wire (user / `MACHINE$` / service account), per LPE prompt §6.
 - **20+ exploitation primitives** including (new in rev 2): COM hijack, env-var hijack (SilentCleanup), App Execution Alias squat, PowerShell profile sinks, Electron `app.asar` tamper, `desktop.ini`/`.url`/`.theme` NTLM coercion, IFEO/AeDebug/Service-binary-path ACL anomalies, scheduled-task plant.
 - **Six built-in research prompts** for downstream agents: LPE, UAC Bypass, RCE / Lateral, Proxy Execution / LOLBin, Admin -> SYSTEM / Kernel, Read-Side Disclosure.
@@ -116,7 +118,7 @@ The agent runs the parser, follows the shell-output instruction to invoke `Analy
 
 ## Research prompts
 
-Each lead's `ExploitPrimitive` maps to one of six Markdown research prompts at the project root. Hand the relevant prompt to a research agent operating against a snapshotted Windows VM; the prompt frames the threat model, the primitives, the false-positive patterns, the PoC requirements, and the per-lead deliverables.
+Each lead's `ExploitPrimitive` maps to one of six Markdown research prompts at the project root (expanding to sixteen as the ten device classes land). Hand the relevant prompt to a research agent operating against a snapshotted Windows VM; the prompt frames the threat model, the primitives, the false-positive patterns, the PoC requirements, and the per-lead deliverables.
 
 | Prompt | Primitives covered |
 |---|---|
@@ -127,7 +129,25 @@ Each lead's `ExploitPrimitive` maps to one of six Markdown research prompts at t
 | `AdminToSystemKernel_Research_Prompt.md` | `Service_BinaryPath`, `IFEO_Debugger`, `AeDebug`, `ScheduledTask_Plant` |
 | `DeviceRead_Research_Prompt.md` | `CredentialFile_Readable`, `RegistrySecret_Readable`, `Hid_InputCapture_SharedTLC`, `Hid_InputCapture_SystemTLC`, `Hid_DeviceStateLeak`, `Hid_CommandChannel_Write`, `ConDrv_InputInjection`, `ConDrv_ConsoleRead`, `ProcessMemory_Read_CrossIL`, `Section_Read_CrossIL`, `DeviceDirectOpen_Bypass` |
 
-In the UI, the **Research Prompts** tab lists, displays, and copies these prompts. Each lead's details modal shows a "Suggested research prompt" row with a one-click jump.
+### Device & peripheral classes (Phases 9-12, planned)
+
+Every class below gets three things: an **inventory** scan (read-only, empty-safe), **lead primitives**, and its **own dedicated research prompt** - threat model for that class, exact capture requirements (tools/providers), vulnerability classes, analysis questions that turn telemetry into a verdict, false-positive patterns, and what would change the verdict. Until a class prompt ships, its leads route to `DeviceRead_Research_Prompt.md` as the fallback.
+
+| # | Class | Inventory source | Prompt (planned) | Status |
+|---|---|---|---|---|
+| 1 | Printers / spooler | printers, drivers, ports, spooler policy, WSD/IPP, SNMP | `Printer_Research_Prompt.md` (`printer`) | planned |
+| 2 | TPM / smartcard / Hello | TPM version, BitLocker key protectors, minidrivers, credential providers | `TpmSmartcard_Research_Prompt.md` (`tpm_smartcard`) | planned |
+| 3 | Storage / removable | volumes, BitLocker/To-Go, autorun, VHD, NVMe | `Storage_Research_Prompt.md` (`storage`) | planned |
+| 4 | Cameras / audio | Media Foundation devices, virtual cameras, privacy settings | `CameraAudio_Research_Prompt.md` (`camera_audio`) | planned |
+| 5 | Network adapters | NDIS drivers, WiFi Direct, BT PAN, VPN, profiles, bindings | `NetworkAdapter_Research_Prompt.md` (`net_adapter`) | planned |
+| 6 | Thunderbolt / PCIe / DMA | controllers, kernel DMA protection, IOMMU, external PCIe | `Dma_Research_Prompt.md` (`dma`) | planned |
+| 7 | Display / GPU | adapters, EDID, virtual displays (IDD), HDCP | `Display_Research_Prompt.md` (`display`) | planned |
+| 8 | HID extended | gamepads, touchpads, pens, digitizers, vendor usage pages | `HidExtended_Research_Prompt.md` (`hid_extended`) | planned |
+| 9 | Firmware / UEFI | Secure Boot db/dbx, capsules, updater services | `Firmware_Research_Prompt.md` (`firmware`) | planned |
+| 10 | Virtual devices | RDP/virtual HID, Hyper-V synthetic, virtual cameras/audio | `VirtualDevice_Research_Prompt.md` (`virtual_device`) | planned |
+
+Each class also gets a `DeviceKey` namespace so scans and leads join: `USB:`, `BT:`, `PRN:`, `TPM:`, `PCI:`, `NET:`, `DISPLAY:`, `CAM:`, `FIRMWARE:`, `VIRT:`. Shipped today: `USB:` (HID catalog + handle audit) and `BT:` (wireless inventory). See ROADMAP 8.7-8.10.
+In the UI, the **Research Prompts** tab lists, displays, and copies these prompts. Each lead's details modal shows a **Suggested research prompts** list — one radio choice per escalation tag, primary first — and opens whichever prompt the operator selects. The automatic `Research-Lead` pipeline resolves only the primary tag (an `LPE` lead that is also `UAC_Bypass` is researched as LPE), because lower-severity tags are alternative starting points for the same surface, not separate leads.
 
 ## Optional final step: `Research-Lead` skill
 
@@ -154,7 +174,7 @@ If no GUI-driver is available, the agent falls back to manual user steps for any
 
 `writable_paths.json` includes per-path: `Path`, `CanonicalPath`, `RelatedProcesses`, `Operations`, `EventCount`, `Operation` (best-event), `Result`, `Detail`, `Integrity`, `HighestIntegrity`, `Impersonating`, `BestProcess`, `DesiredAccess`, `SqosLevel`, `IsPagingIO`, `OpenReparsePoint`, `OpenLink`, `IsKernelAttribution`, `AnyWrite`, `AnyRead`, `AnyPrivWrite`, `AnyPrivRead`, `AnyImpersonating`, `AnyOpenReparsePoint`, `AllOpenReparsePoint`, `AnyOpenLink`, `AllOpenLink`, `AnyPagingIO`, `IsUserOnlyConsumer`, plus the perspective fields `WritableByLowPriv` / `WritableByMediumILAdmin` / `WritableByHighILAdmin` / `WritableFrom` / `IntegrityLabel` / `AclSource`, and the conditional-ACE fields `HasConditionalACE` / `ConditionalACEPrincipals` / `ConditionalACESddl` (set on paths whose DACL contains an `ACCESS_ALLOWED_CALLBACK_ACE` — Microsoft-restricted by SKU / capability / AppID; conditional-only grants are demoted from the `Writable*` flags so the analyst sees them as environment-dependent leads rather than unconditional FPs).
 
-`high_confidence_leads.json` includes per-lead: `Severity`, `Type`, `ExploitPrimitive`, `EscalationCategory`, `ResearchPromptId`, `WritableFrom`, `IntegrityLabel`, `WritableByLowPriv` / `WritableByMediumILAdmin` / `WritableByHighILAdmin`, `Path`, `Processes`, `Operations`, `DetailedReason`, `EffectivePrincipal`, `OperationDirection`, `SqosLevel`, `OpenReparsePoint`, `OpenLink`, `AnyPrivRead`, `AnyPrivWrite`, `AnyImpersonating`, plus the original `Detail`/`Integrity`/`Impersonating`/`TraceFile`/`Timestamp`/`Result`.
+`high_confidence_leads.json` includes per-lead: `Severity`, `Type`, `ExploitPrimitive`, `EscalationCategory` (primary tag, back-compat), `EscalationCategories` (ordered tag set, primary first — e.g. `["LPE","UAC_Bypass","Admin_To_System"]`), `ResearchPromptId` (primary prompt, back-compat), `ResearchPromptIds` (one per tag), `WritableFrom`, `IntegrityLabel`, `WritableByLowPriv` / `WritableByMediumILAdmin` / `WritableByHighILAdmin`, `Path`, `Processes`, `Operations`, `DetailedReason`, `EffectivePrincipal`, `OperationDirection`, `SqosLevel`, `OpenReparsePoint`, `OpenLink`, `AnyPrivRead`, `AnyPrivWrite`, `AnyImpersonating`, plus the original `Detail`/`Integrity`/`Impersonating`/`TraceFile`/`Timestamp`/`Result`. Leads whose highest boundary is `UAC_Bypass` also carry `SeverityCappedFrom` and `SeverityCapReason: "UAC_Bypass_only"`; the cap is Medium because the attacker already holds a local admin account.
 
 `cognitive_review_queue.json` items have a `Hint` field (free-form text describing what the agent should look for) plus the same telemetry context. `FilterReason` is set when the analyzer demoted a finding (`PagingIO_or_KernelAttribution`, `OpenReparsePoint_AlwaysSet`, `OpenLink_AlwaysSet`, `BenignReaderOnly`, `Same_Level`, `PrivilegedActor_NoRuleMatched`, `PersistenceBinary_NoPrivilegedConsumer`). The last two are the rev-3.2 catch-all branches that preserve (1) privileged-actor FS reads / writes that did not match any primitive rule (typical Admin_To_System / UAC_Bypass / supply-chain candidates), and (2) persistence-class binary/script files with no privileged consumer observed in the trace window (latent LPE, persistence vectors, supply-chain plants) — both perspective-tagged via `WritableFrom`.
 

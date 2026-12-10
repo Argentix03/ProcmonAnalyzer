@@ -599,6 +599,49 @@ flowchart TD
 ### 8.6 Phase 8 - Packet-level wireless/BT (out of scope)
 
 Monitor mode / HCI sniffing (deauth floods, evil-twin BSSID analysis, PMKID capture, BT pairing sniffing) requires special drivers or hardware (nRF, Ubertooth, monitor-mode NICs). External tooling; this project stays at the Windows telemetry/inventory layer.
+
+### 8.7 Phase 9 - Generic device attack-surface inventory (planned)
+
+**Status: PLANNED.** One read-only scan over all PnP classes, per-class extractors, empty-safe, same envelope as `Get-WirelessInventory.ps1`. Script: `skills/Enrich-ReadSurfaces/scripts/Get-DeviceInventory.ps1 -Class <id>`. Output `device_inventory.json`.
+
+**DeviceKey scheme (settle once, all scans and leads use it):** `USB:VID_..&PID_..[&MI_..][&COL..]`, `BT:VID&.._PID&..` / `BT:DEV_<MAC>`, `PRN:<port>`, `TPM:<instance>`, `PCI:<ven>:<dev>`, `NET:<ifGUID>`, `DISPLAY:<monitorId>`, `CAM:<instance>`, `FIRMWARE:<provider>`, `VIRT:<instance>`.
+
+| # | Class | Inventory fields | Vulnerability classes to research | Research prompt id |
+|---|---|---|---|---|
+| 1 | Printers / spooler | printers, drivers (DLL paths, versions, signer), ports, spooler/Point-and-Print policy, WSD/IPP endpoints, SNMP config | SYSTEM-loaded third-party print drivers (PrintNightmare class), spooler RPC surface, PJL/PostScript injection, WSD/IPP auth, spool-file disclosure, driver DLL planting | `printer` |
+| 2 | TPM / smartcard / Windows Hello | TPM presence/version, BitLocker key protectors, smartcard minidrivers (GIDS), PKCS#11 providers, credential providers, biometrics | key-protector extraction, TPM command abuse, smartcard PIN caching, credential-provider impersonation, Hello bypass | `tpm_smartcard` |
+| 3 | Storage / removable | volumes, BitLocker/BitLocker-to-Go state, autorun/autoplay, VHD/VHDX, disk/filesystem drivers, NVMe admin | BitLocker-to-Go, autorun/autoplay, VHD mount, firmware (NVMe admin commands), removable-media exfil | `storage` |
+| 4 | Cameras / audio | Media Foundation devices, virtual cameras, cameras/mic privacy settings, driver stack | virtual-camera injection, camera/mic capture without indicator, driver attack surface, Windows Hello IR | `camera_audio` |
+| 5 | Network adapters | NDIS drivers/versions, WiFi Direct, Bluetooth PAN, VPN adapters, network profiles (public/private), bindings, PXE/WOL | NDIS driver attack surface, rogue profile/auto-connect, PXE/WOL, binding/filter hijack, WiFi Direct | `net_adapter` |
+| 6 | Thunderbolt / PCIe / DMA | TB controllers, kernel DMA protection, IOMMU state, external PCIe devices | DMA attacks, TB firmware, IOMMU bypass, hotplug policy | `dma` |
+| 7 | Display / GPU | adapters, monitors (EDID), virtual displays (IDD), drivers, HDCP | screen capture via IDD, EDID spoofing, HDCP, display-driver attack | `display` |
+| 8 | HID extended | gamepads, precision touchpads, pens/digitizers, vendor HID usage pages | touchpad/pen injection, precision-touchpad gestures, vendor macro channels (extends `device_read`) | `hid_extended` |
+| 9 | Firmware / UEFI | Secure Boot db/dbx, capsule updates, vendor updater services, firmware drivers | Secure Boot bypass, capsule injection, vendor updater abuse (admin->firmware), firmware persistence | `firmware` |
+| 10 | Virtual devices | RDP/virtual HID, Hyper-V synthetic devices, virtual cameras/audio, redirected devices | virtual-device injection, remote-session data paths, redirected USB/printers, synthetic HID | `virtual_device` |
+
+### 8.8 Phase 10 - Targeted device behaviour traces (planned)
+
+**Status: PLANNED.** Opt-in switches alongside `-IncludeUsb` (Phase 5). Only where ETW is genuinely rich:
+
+- **Spooler:** `Microsoft-Windows-PrintService` (+ `PrintService-USBMon`) - print job spooling, driver load, port usage.
+- **Camera/audio:** Media Foundation / camera pipeline providers - device open/stream start, virtual-camera selection.
+- **NDIS:** `Microsoft-Windows-NDIS` - adapter bindings, filter attachment, PXE/WOL activity.
+- **Display:** `DxgKrnl` heavily filtered - only adapter/display attach events, never frame data.
+- **Virtual:** `TerminalServices-ClientUSBDevices` / `ServerUSBDevices` plus RDP display/audio redirection.
+
+Every trace remains device-level evidence; no PID correlation unless the provider itself carries one.
+
+### 8.9 Phase 11 - Driver / IOCTL inventory and BYOVD matching (planned)
+
+**Status: PLANNED.** Cross-cutting. Enumerate live device objects and their driver stack, IOCTL dispatch surface (from the driver images' `IRP_MJ_DEVICE_CONTROL` handlers where inspectable) and driver versions/signers; match against known-vulnerable driver lists (BYOVD) as *inventory, not exploit*. Reuses the kernel-side Module 2 (`IOCTL_PROCMONSEC_QUERY_DRIVER_DEVICES`) when the driver is loaded, with a user-mode SetupAPI/DeviceTree fallback so it works without a driver.
+
+### 8.10 Phase 12 - Dedicated per-device-class research prompts (planned)
+
+**Status: PLANNED.** Each of the ten classes gets its own prompt file: `Printer_Research_Prompt.md`, `TpmSmartcard_Research_Prompt.md`, `Storage_Research_Prompt.md`, `CameraAudio_Research_Prompt.md`, `NetworkAdapter_Research_Prompt.md`, `Dma_Research_Prompt.md`, `Display_Research_Prompt.md`, `HidExtended_Research_Prompt.md`, `Firmware_Research_Prompt.md`, `VirtualDevice_Research_Prompt.md`.
+
+Each prompt follows the existing structure and must contain: threat model (the specific device class), what to capture on the VM/lab (exact tools/providers), the vulnerability classes from the table above with concrete primitives, analysis questions that turn telemetry into a verdict, false-positive classes for that device, and a "what would change the verdict" section. Registered in `Get-ResearchPromptForPrimitive.ps1`, `ui/server.js` `RESEARCH_PROMPTS`, `README.md`, and the analyzer's primitive -> prompt mapping.
+
+**Exit criteria:** all ten prompt files exist and are reachable from the UI; each class has at least one inventory field, one lead primitive and one prompt; hosts without the hardware return empty, never fail.
 ---
 
 ## 9. Backlog - Miscellaneous Scans (active, opt-in side feature)
