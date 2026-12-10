@@ -569,6 +569,19 @@ flowchart TD
      - **Unit Tests ([Test-Analyzer.ps1](Test-Analyzer.ps1)):** **31/31 primitives + Phase 3 + Phase 4 passing**.
      - **1GB `BootLogProcMonAll.CSV` Benchmark (6,054,550 events):** Parser reduced candidate canonical paths from `73,404 -> 20,723` (`20,576` writable, `868` conditional ACEs isolated, `152s`); analyzer reduced high-confidence leads from **9,517 raw (4,553 deduplicated) -> 91** (`98.0%` reduction from deduplicated / `99.0%` from raw: `73 LPE`, `13 Admin_To_System`, `3 RCE_Lateral`, `2 Proxy_Execution`), cleanly preserving both genuine `SYSTEM` ASUS `ROGLiveService` DLL probes (`Binary_Plant_HighPriv`), the `Everyone:FullControl` NVIDIA `ProgramData` tree, and genuine `LowPriv`-writable `HKLM` keys (`Tracing\*\FileDirectory`, `Wbem\Transports\Decoupled`).
 
+
+### 8.3 Phase 5 - USB Device Layer (planned)
+
+**Status: PLANNED.** Separate from the process-attribution track: USB events are device-level and carry no PID. Do not merge them into `device_access.json` - they are a different evidence class, like the point-in-time handle audit.
+
+**Measured on the development host (2026-12-10):** 13 USB ETW providers exist (`USB-UCX`, `USB-USBHUB3`, `USB-USBPORT`, `USB-USBXHCI`, `USB-USBHUB`, `USB-MAUSBHOST`, `USB-CCID`, `USBVideo`, `USB Storage Driver Tracing Provider`, `TerminalServices-Client/ServerUSBDevices`). A 6-second probe capture produced **4.25 MB / 16,235 events** (~2.7k/s with only a mouse polling). **`tracerpt` does not decode these providers** - `User Data` is raw (`DataSize=0`, pointer-looking values) - so the parser needs TMFs from the `usbxhci.sys` / `ucx01000.sys` / `usbhub3.sys` / `usbport.sys` PDBs through the existing symbol-server -> `tracepdb` -> `tracefmt` pipeline. Payload visibility (whether interrupt-IN report bytes are in the events) is unconfirmed and must be settled before P3's uncorrelated-input rule.
+
+- **P1 - USB inventory (Misc Scan, no trace).** Devices (VID/PID/serial), composite topology, interfaces, endpoints, class/subclass/protocol, driver stack + versions, port path, power state. Feeds the HID catalog richer instance/port data. Cheapest and highest value.
+- **P2 - USB ETW capture + parse (opt-in `-IncludeUsb`).** TMF extraction for the four stack binaries; parse URBs into `usb_events.json`: device key, interface, endpoint, transfer type, direction, length, status. Metadata by default; payload bytes opt-in, capped, and class-filtered (storage/network excluded by default).
+- **P3 - USB leads (generic primitives).** `Usb_Vendor_Channel_Traffic` (bulk/interrupt to a vendor interface with no OS binding - firmware/macro channel), `Usb_Descriptor_Mismatch` (HID/keyboard claim with vendor bulk endpoints, class/subclass disagreement), `Usb_Device_Input_Uncorrelated` (HID interrupt IN with no matching local input - lab/VM only; depends on payload visibility), `Usb_Redirected_Device` (TerminalServices USB redirection), `Usb_Stack_Driver_Outdated` (inventory, not exploit).
+- **P4 - `USB_Research_Prompt.md`.** Descriptor fuzzing, HID injection, DFU/vendor-channel abuse, hub/port swap, redirector abuse - registered in the prompt catalog like the other six.
+
+**Exit criteria:** P1 catalog on the host; P2 decodes a 10-second bus capture with device/endpoint/transfer fields; P3 produces at least one vendor-channel lead on the K55 MI_01 control channel with a clean negative on the mouse; no payload leakage by default.
 ---
 
 ## 9. Backlog - Miscellaneous Scans (active, opt-in side feature)
