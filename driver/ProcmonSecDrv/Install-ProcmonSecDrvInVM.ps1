@@ -105,7 +105,11 @@ Write-Host "[*] Registering and starting ProcmonSecDrv kernel service ($destSys)
 . (Join-Path $drvDir "Invoke-ProcmonSecDrvClient.ps1")
 $ping = Test-ProcmonSecDrvConnection
 if ($ping.Connected) {
-    Write-Host "[+] ProcmonSecDrv.sys is LIVE! Version=$($ping.VersionMajor).$($ping.VersionMinor) | ObCallbacksActive=$($ping.ObCallbacksActive) | BufferedHandleEvents=$($ping.BufferedHandleEvents)" -ForegroundColor Green
+    Write-Host "[+] ProcmonSecDrv.sys is LIVE! Version=$($ping.VersionMajor).$($ping.VersionMinor) | ObCallbacksActive=$($ping.ObCallbacksActive) | BufferedHandleEvents=$($ping.BufferedHandleEvents) | Module5FileCallbacks=$($ping.FileCallbacksActive) (status 0x$('{0:X8}' -f [uint32]$ping.FileCallbackStatus))" -ForegroundColor Green
+    if (-not $ping.FileCallbacksActive) {
+        Write-Host "[!] Module 5 (IoFileObjectType) registration failed. 0xC000000D = STATUS_INVALID_PARAMETER ->" -ForegroundColor Yellow
+        Write-Host "    use the HID device-stack filter fallback (ROADMAP 8.2, Module 5 fallback)." -ForegroundColor Yellow
+    }
 } else {
     Write-Warning "ProcmonSecDrv service started, but \\.\ProcmonSecDrv ping did not succeed (ensure you are running as Administrator with SeDebugPrivilege)."
 }

@@ -33,6 +33,15 @@ static ULONG          g_RingWriteIdx = 0;
 static ULONG          g_RingReadIdx  = 0;
 static ULONG          g_RingCount    = 0;
 
+// Module 5: device (file object) handle-create telemetry
+static PVOID          g_FileObRegHandle    = NULL;
+static NTSTATUS       g_FileCallbackStatus = STATUS_NOT_IMPLEMENTED;
+static KSPIN_LOCK     g_DevLock;
+static PROCMONSEC_DEVICE_EVENT g_DevRing[PROCMONSEC_DEVICE_RING_CAPACITY];
+static ULONG          g_DevWriteIdx = 0;
+static ULONG          g_DevReadIdx  = 0;
+static ULONG          g_DevCount    = 0;
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  MODULE 4: ObRegisterCallbacks Passive Cross-Process Handle Monitor
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -132,6 +141,129 @@ static VOID RegisterHandleCallbacks(VOID)
     status = ObRegisterCallbacks(&cbReg, &g_ObRegHandle);
     if (!NT_SUCCESS(status)) {
         g_ObRegHandle = NULL;
+    }
+}
+
+// ============================================================================
+//  MODULE 5: ObRegisterCallbacks on IoFileObjectType (device handle-create)
+// ============================================================================
+static BOOLEAN ProcmonSecIsHidDriver(PDEVICE_OBJECT DeviceObject)
+{
+    PDRIVER_OBJECT drv;
+    UNICODE_STRING n;
+
+    if (DeviceObject == NULL) return FALSE;
+    drv = DeviceObject->DriverObject;
+    if (drv == NULL) return FALSE;
+
+    RtlInitUnicodeString(&n, L"\\Driver\\HidClass");
+    if (RtlEqualUnicodeString(&drv->DriverName, &n, TRUE)) return TRUE;
+    RtlInitUnicodeString(&n, L"\\Driver\\HidUsb");
+    if (RtlEqualUnicodeString(&drv->DriverName, &n, TRUE)) return TRUE;
+    RtlInitUnicodeString(&n, L"\\Driver\\HidBth");
+    if (RtlEqualUnicodeString(&drv->DriverName, &n, TRUE)) return TRUE;
+    RtlInitUnicodeString(&n, L"\\Driver\\HidI2c");
+    if (RtlEqualUnicodeString(&drv->DriverName, &n, TRUE)) return TRUE;
+    return FALSE;
+}
+
+static OB_PREOP_CALLBACK_STATUS
+ProcmonSecPreFileObjectCallback(
+    PVOID RegistrationContext,
+    POB_PRE_OPERATION_INFORMATION OpInfo
+)
+{
+    typedef struct _PROCMONSEC_NAME_BUF {
+        UNICODE_STRING Name;
+        WCHAR          Buffer[260];
+    } PROCMONSEC_NAME_BUF;
+
+    PFILE_OBJECT fo;
+    PDEVICE_OBJECT dev;
+    ACCESS_MASK desired = 0;
+    PROCMONSEC_NAME_BUF nb;
+    WCHAR nameBuf[260];
+    USHORT nameBytes = 0;
+    ULONG nameLen = 0;
+    KIRQL oldIrql;
+
+    UNREFERENCED_PARAMETER(RegistrationContext);
+
+    if (OpInfo == NULL || OpInfo->Object == NULL) return OB_PREOP_SUCCESS;
+    // Registration only asks for CREATE; keep the guard for clarity.
+    if (OpInfo->Operation != OB_OPERATION_HANDLE_CREATE) return OB_PREOP_SUCCESS;
+    if (OpInfo->KernelHandle) return OB_PREOP_SUCCESS;
+
+    fo = (PFILE_OBJECT)OpInfo->Object;
+    dev = fo->DeviceObject;
+    if (dev == NULL || !ProcmonSecIsHidDriver(dev)) return OB_PREOP_SUCCESS;
+
+    if (OpInfo->Parameters != NULL) {
+        desired = OpInfo->Parameters->CreateHandleInformation.OriginalDesiredAccess;
+    }
+
+    RtlZeroMemory(&nb, sizeof(nb));
+    RtlZeroMemory(nameBuf, sizeof(nameBuf));
+    if (NT_SUCCESS(ObQueryNameString(dev, (POBJECT_NAME_INFORMATION)&nb, sizeof(nb), &nameLen)) &&
+        nb.Name.Buffer != NULL && nb.Name.Length > 0) {
+        nameBytes = nb.Name.Length;
+        if (nameBytes > sizeof(nameBuf) - sizeof(WCHAR)) {
+            nameBytes = (USHORT)(sizeof(nameBuf) - sizeof(WCHAR));
+        }
+        RtlCopyMemory(nameBuf, nb.Name.Buffer, nameBytes);
+    }
+
+    KeAcquireSpinLock(&g_DevLock, &oldIrql);
+    {
+        PPROCMONSEC_DEVICE_EVENT ev = &g_DevRing[g_DevWriteIdx];
+        ev->CallerPid        = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        ev->CallerTid        = (ULONG)(ULONG_PTR)PsGetCurrentThreadId();
+        ev->DesiredAccess    = (ULONG)desired;
+        ev->DeviceType       = dev->DeviceType;
+        ev->DeviceNameLength = nameBytes;
+        RtlZeroMemory(ev->DeviceName, sizeof(ev->DeviceName));
+        if (nameBytes > 0) {
+            RtlCopyMemory(ev->DeviceName, nameBuf, nameBytes);
+        }
+        KeQuerySystemTimePrecise(&ev->Timestamp);
+
+        g_DevWriteIdx = (g_DevWriteIdx + 1) % PROCMONSEC_DEVICE_RING_CAPACITY;
+        if (g_DevCount < PROCMONSEC_DEVICE_RING_CAPACITY) {
+            g_DevCount++;
+        } else {
+            g_DevReadIdx = (g_DevReadIdx + 1) % PROCMONSEC_DEVICE_RING_CAPACITY;
+        }
+    }
+    KeReleaseSpinLock(&g_DevLock, oldIrql);
+
+    return OB_PREOP_SUCCESS;
+}
+
+static VOID RegisterFileObjectCallbacks(VOID)
+{
+    OB_CALLBACK_REGISTRATION cbReg;
+    OB_OPERATION_REGISTRATION opReg[1];
+    UNICODE_STRING altitude;
+
+    RtlZeroMemory(&cbReg, sizeof(cbReg));
+    RtlZeroMemory(&opReg, sizeof(opReg));
+    RtlInitUnicodeString(&altitude, L"385211");
+
+    opReg[0].ObjectType     = IoFileObjectType;
+    // Duplicate registration is not supported for file objects.
+    opReg[0].Operations     = OB_OPERATION_HANDLE_CREATE;
+    opReg[0].PreOperation   = ProcmonSecPreFileObjectCallback;
+    opReg[0].PostOperation  = NULL;
+
+    cbReg.Version                  = OB_FLT_REGISTRATION_VERSION;
+    cbReg.OperationRegistrationCount = 1;
+    cbReg.Altitude                 = altitude;
+    cbReg.RegistrationContext      = NULL;
+    cbReg.OperationRegistration    = opReg;
+
+    g_FileCallbackStatus = ObRegisterCallbacks(&cbReg, &g_FileObRegHandle);
+    if (!NT_SUCCESS(g_FileCallbackStatus)) {
+        g_FileObRegHandle = NULL;
     }
 }
 
@@ -352,10 +484,12 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 break;
             }
             PPROCMONSEC_PING_RESPONSE pPing = (PPROCMONSEC_PING_RESPONSE)sysBuf;
-            pPing->VersionMajor         = 4;
+            pPing->VersionMajor         = 5;
             pPing->VersionMinor         = 0;
             pPing->ObCallbacksActive    = (g_ObRegHandle != NULL) ? 1 : 0;
             pPing->BufferedHandleEvents = g_RingCount;
+            pPing->FileCallbacksActive  = (g_FileObRegHandle != NULL) ? 1 : 0;
+            pPing->FileCallbackStatus   = (ULONG)g_FileCallbackStatus;
             bytesReturned = sizeof(PROCMONSEC_PING_RESPONSE);
             status = STATUS_SUCCESS;
             break;
@@ -448,6 +582,32 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        case IOCTL_PROCMONSEC_DRAIN_DEVICE_EVENTS:
+        {
+            if (outLen < sizeof(PROCMONSEC_DRAIN_DEVICE_EVENTS_RESPONSE)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            PPROCMONSEC_DRAIN_DEVICE_EVENTS_RESPONSE devResp = (PPROCMONSEC_DRAIN_DEVICE_EVENTS_RESPONSE)sysBuf;
+            KIRQL oldIrql;
+            ULONG drained = 0;
+
+            RtlZeroMemory(devResp, sizeof(*devResp));
+            KeAcquireSpinLock(&g_DevLock, &oldIrql);
+            while (g_DevCount > 0 && drained < PROCMONSEC_DRAIN_BATCH) {
+                devResp->Events[drained] = g_DevRing[g_DevReadIdx];
+                g_DevReadIdx = (g_DevReadIdx + 1) % PROCMONSEC_DEVICE_RING_CAPACITY;
+                g_DevCount--;
+                drained++;
+            }
+            KeReleaseSpinLock(&g_DevLock, oldIrql);
+
+            devResp->EventCount = drained;
+            bytesReturned = sizeof(PROCMONSEC_DRAIN_DEVICE_EVENTS_RESPONSE);
+            status = STATUS_SUCCESS;
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -465,6 +625,11 @@ static VOID DriverUnload(PDRIVER_OBJECT DriverObject)
     UNICODE_STRING uDosName;
 
     UNREFERENCED_PARAMETER(DriverObject);
+
+    if (g_FileObRegHandle != NULL) {
+        ObUnRegisterCallbacks(g_FileObRegHandle);
+        g_FileObRegHandle = NULL;
+    }
 
     if (g_ObRegHandle != NULL) {
         ObUnRegisterCallbacks(g_ObRegHandle);
@@ -489,6 +654,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     UNREFERENCED_PARAMETER(RegistryPath);
 
     KeInitializeSpinLock(&g_RingLock);
+    KeInitializeSpinLock(&g_DevLock);
 
     RtlInitUnicodeString(&uDevName, PROCMONSEC_DEVICE_NAME);
     RtlInitUnicodeString(&uDosName, PROCMONSEC_DOS_DEVICE_NAME);
@@ -522,6 +688,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     g_DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
 
     RegisterHandleCallbacks();
+    RegisterFileObjectCallbacks();
 
     return STATUS_SUCCESS;
 }

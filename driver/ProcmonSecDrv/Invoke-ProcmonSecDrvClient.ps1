@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
     Phase 4 (Rev 4.0) User-Mode C# / PowerShell IOCTL Client for ProcmonSecDrv.sys.
@@ -32,6 +32,7 @@ namespace ProcmonPhase4Driver {
         public const uint IOCTL_PROCMONSEC_QUERY_DRIVER_DEVICES = 0x00222008;
         public const uint IOCTL_PROCMONSEC_READ_PPL_MEM         = 0x0022200C;
         public const uint IOCTL_PROCMONSEC_DRAIN_HANDLE_EVENTS  = 0x00222010;
+        public const uint IOCTL_PROCMONSEC_DRAIN_DEVICE_EVENTS  = 0x00222014;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr CreateFileW(
@@ -69,6 +70,8 @@ namespace ProcmonPhase4Driver {
             public uint VersionMinor;
             public bool ObCallbacksActive;
             public uint BufferedHandleEvents;
+            public bool FileCallbacksActive;
+            public uint FileCallbackStatus;
         }
 
         public static PingResult Ping() {
@@ -76,7 +79,7 @@ namespace ProcmonPhase4Driver {
             IntPtr h = OpenDriverDevice();
             if (h == IntPtr.Zero) return res;
             try {
-                byte[] outBuf = new byte[16];
+                byte[] outBuf = new byte[24];
                 int ret = 0;
                 if (DeviceIoControl(h, IOCTL_PROCMONSEC_PING, null, 0, outBuf, outBuf.Length, out ret, IntPtr.Zero) && ret >= 16) {
                     res.Connected            = true;
@@ -84,6 +87,10 @@ namespace ProcmonPhase4Driver {
                     res.VersionMinor         = BitConverter.ToUInt32(outBuf, 4);
                     res.ObCallbacksActive    = BitConverter.ToUInt32(outBuf, 8) != 0;
                     res.BufferedHandleEvents = BitConverter.ToUInt32(outBuf, 12);
+                    if (ret >= 24) {
+                        res.FileCallbacksActive = BitConverter.ToUInt32(outBuf, 16) != 0;
+                        res.FileCallbackStatus  = BitConverter.ToUInt32(outBuf, 20);
+                    }
                 }
             } finally {
                 CloseHandle(h);
@@ -237,6 +244,46 @@ namespace ProcmonPhase4Driver {
             public long TimestampFileTime;
         }
 
+        public class KernelDeviceEvent {
+            public uint CallerPid;
+            public uint CallerTid;
+            public uint DesiredAccess;
+            public uint DeviceType;
+            public string DeviceName;
+            public long TimestampFileTime;
+        }
+
+        public static List<KernelDeviceEvent> DrainDeviceEvents() {
+            List<KernelDeviceEvent> list = new List<KernelDeviceEvent>();
+            IntPtr h = OpenDriverDevice();
+            if (h == IntPtr.Zero) return list;
+            try {
+                // PROCMONSEC_DEVICE_EVENT = 4+4+4+4+4 + (260*2) + 8 = 548 bytes (#pragma pack(1))
+                const int evSize = 548;
+                byte[] outBuf = new byte[4 + (64 * evSize)];
+                int ret = 0;
+                if (DeviceIoControl(h, IOCTL_PROCMONSEC_DRAIN_DEVICE_EVENTS, null, 0, outBuf, outBuf.Length, out ret, IntPtr.Zero) && ret >= 4) {
+                    uint count = BitConverter.ToUInt32(outBuf, 0);
+                    for (int i = 0; i < count && i < 64; i++) {
+                        int off = 4 + (i * evSize);
+                        KernelDeviceEvent ev = new KernelDeviceEvent();
+                        ev.CallerPid         = BitConverter.ToUInt32(outBuf, off);
+                        ev.CallerTid         = BitConverter.ToUInt32(outBuf, off + 4);
+                        ev.DesiredAccess     = BitConverter.ToUInt32(outBuf, off + 8);
+                        ev.DeviceType        = BitConverter.ToUInt32(outBuf, off + 12);
+                        uint nameLen         = BitConverter.ToUInt32(outBuf, off + 16);
+                        if (nameLen > 520) { nameLen = 520; }
+                        ev.DeviceName        = System.Text.Encoding.Unicode.GetString(outBuf, off + 20, (int)nameLen);
+                        ev.TimestampFileTime = BitConverter.ToInt64(outBuf, off + 540);
+                        list.Add(ev);
+                    }
+                }
+            } finally {
+                CloseHandle(h);
+            }
+            return list;
+        }
+
         public static List<KernelHandleEvent> DrainHandleEvents() {
             List<KernelHandleEvent> list = new List<KernelHandleEvent>();
             IntPtr h = OpenDriverDevice();
@@ -350,6 +397,10 @@ function Read-PplProcessMemory {
         BytesRead = if ($null -ne $bytes) { $bytes.Length } else { 0 }
         Data      = $bytes
     }
+}
+
+function Receive-KernelDeviceEvents {
+    return @([ProcmonPhase4Driver.NativeDriverClient]::DrainDeviceEvents())
 }
 
 function Receive-KernelHandleEvents {

@@ -1,0 +1,93 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+    Drain Module 5 device-handle events from ProcmonSecDrv.sys and write them as a Procmon-style
+    CSV that the parser already understands (Operation=CreateFile, Path=\Device\HID#...), plus
+    the raw event JSON.
+
+.DESCRIPTION
+    Module 5 registers ObRegisterCallbacks on IoFileObjectType for OB_OPERATION_HANDLE_CREATE and
+    records HID-class device opens (caller PID/TID, desired access, device type, device name).
+    This script drains the ring buffer for a bounded window and converts the records into
+    synthetic trace rows so `ParseProcmonTraceTestWritablePaths.ps1` can classify them into
+    `device_access.json` exactly like a real Procmon capture.
+
+    Requires the driver to be loaded (see Install-ProcmonSecDrvInVM.ps1) and the caller to hold
+    SeDebugPrivilege (the driver's IRP_MJ_CREATE gate).
+
+.PARAMETER Seconds
+    Collection window. Default 15.
+
+.PARAMETER CsvPath
+    Output CSV (Procmon-compatible columns). Default .\DeviceTrace.csv
+
+.PARAMETER JsonPath
+    Raw event JSON. Default .\device_events.json
+
+.EXAMPLE
+    .\Convert-DeviceEventsToTrace.ps1 -Seconds 20 -CsvPath .\DeviceTrace.csv
+#>
+[CmdletBinding()]
+param(
+    [int]$Seconds = 15,
+    [string]$CsvPath = '.\DeviceTrace.csv',
+    [string]$JsonPath = '.\device_events.json'
+)
+
+$ErrorActionPreference = 'Stop'
+$client = Join-Path $PSScriptRoot 'Invoke-ProcmonSecDrvClient.ps1'
+if (-not (Test-Path $client)) { throw "Client script not found: $client" }
+. $client
+
+$ping = Test-ProcmonSecDrvConnection
+if (-not $ping.Connected) { throw "Driver not reachable (\.\ProcmonSecDrv). Load ProcmonSecDrv.sys first." }
+if (-not $ping.FileCallbacksActive) {
+    Write-Host ("[!] Module 5 file-object callbacks are NOT active (status 0x{0:X8})." -f $ping.FileCallbackStatus) -ForegroundColor Red
+    Write-Host "    STATUS_INVALID_PARAMETER (0xC000000D) means IoFileObjectType is rejected on this build;" -ForegroundColor Yellow
+    Write-Host "    fall back to the HID device-stack filter (ROADMAP 8.2, Module 5 fallback)." -ForegroundColor Yellow
+    exit 2
+}
+
+Write-Host ("[*] Draining device-handle events for {0}s (Module 5 active)..." -f $Seconds) -ForegroundColor Cyan
+$all = New-Object System.Collections.Generic.List[object]
+$deadline = (Get-Date).AddSeconds($Seconds)
+while ((Get-Date) -lt $deadline) {
+    foreach ($ev in @(Receive-KernelDeviceEvents)) { $all.Add($ev) }
+    Start-Sleep -Milliseconds 250
+}
+Write-Host ("[+] Collected {0} device-open event(s)." -f $all.Count) -ForegroundColor Green
+
+$names = @{}
+function Get-Name([uint32]$id) {
+    if ($names.ContainsKey($id)) { return $names[$id] }
+    $n = "PID_$id"
+    try { $n = (Get-Process -Id $id -ErrorAction Stop).ProcessName + ".exe" } catch { }
+    $names[$id] = $n
+    return $n
+}
+
+$rows = foreach ($e in $all) {
+    $ts = try { [DateTime]::FromFileTime([int64]$e.TimestampFileTime).ToString('HH:mm:ss.fffffff') } catch { '' }
+    [PSCustomObject]@{
+        'Time of Day'   = $ts
+        'Process Name'  = (Get-Name ([uint32]$e.CallerPid))
+        'PID'           = $e.CallerPid
+        'Operation'     = 'CreateFile'
+        'Path'          = [string]$e.DeviceName
+        'Result'        = 'SUCCESS'
+        'Detail'        = ('Integrity: Unknown | Module5 FileObject create | DesiredAccess=0x{0:X8} DeviceType=0x{1:X}' -f $e.DesiredAccess, $e.DeviceType)
+        'Integrity'     = 'Unknown'
+        'Impersonating' = 'Unknown'
+    }
+}
+
+if ($rows) {
+    $rows | Export-Csv -Path $CsvPath -NoTypeInformation -Encoding UTF8
+    Write-Host "[+] CSV: $CsvPath ($(@($rows).Count) rows)" -ForegroundColor Green
+} else {
+    Write-Host "[!] No events captured. Open a HID device (e.g. Probe-HidSurface) while this runs." -ForegroundColor Yellow
+}
+if ($all.Count -gt 0) {
+    $all | ConvertTo-Json -Depth 4 | Out-File -FilePath $JsonPath -Encoding UTF8
+    Write-Host "[+] Raw events: $JsonPath" -ForegroundColor Green
+}
