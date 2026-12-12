@@ -75,7 +75,15 @@ $rows = foreach ($e in $all) {
     # parser can join the event to the catalog by DeviceKey; fall back to the device object name.
     $iface = [string]$e.InterfacePath
     $devName = [string]$e.DeviceName
-    $path = if ($iface -match '(?i)HID#') { $iface } elseif ($devName) { $devName } else { $iface }
+    # The parser classifies `\Device\...` as a device object; `\??\HID#...` is not recognised.
+    # Prefer the device-object name, else normalise the interface link to a `\\?\` path.
+    if ($devName -match '^\\Device\\') {
+        $path = $devName
+    } elseif ($iface) {
+        $path = $iface -replace '^\\\?\?\\', '\\?\'
+    } else {
+        $path = $devName
+    }
     [PSCustomObject]@{
         'Time of Day'   = $ts
         'Process Name'  = (Get-Name ([uint32]$e.CallerPid))
