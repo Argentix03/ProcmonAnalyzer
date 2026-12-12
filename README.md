@@ -29,6 +29,9 @@ It is built specifically to *not* miss good leads and *not* spam you with the we
 - **Optional cognitive analysis** via the UI (Gemini, OpenAI, Claude, or DeepSeek - bring your own key; server-side env fallback: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`). Responses are streamed and the run reports token counts plus an estimated cost at list prices.
 - **Skill-based usage** — works fully agent-driven via `skills/Parse-ProcmonWriteables/SKILL.md` even without the UI.
 
+## PowerShell baseline
+
+Every script targets **Windows PowerShell 5.1** (`#requires -Version 5.1`) and avoids PowerShell 7-only syntax, so it runs on a stock Windows host with no extra runtime. The UI server also invokes `powershell.exe` explicitly, never `pwsh`.
 ## UI Setup
 
 ```powershell

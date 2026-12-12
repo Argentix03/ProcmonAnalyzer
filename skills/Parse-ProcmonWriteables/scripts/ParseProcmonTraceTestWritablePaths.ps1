@@ -1,3 +1,4 @@
+#requires -Version 5.1
 param (
     [Parameter(Mandatory=$false)]
     [string]$CsvPath = ".\NativeWritablePaths.csv",

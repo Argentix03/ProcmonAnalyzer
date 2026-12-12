@@ -1,3 +1,4 @@
+#requires -Version 5.1
 # Test-Analyzer.ps1
 # Creates a mock writable_paths.json (covering rev 1 through rev 3.3 schemas)
 # and runs the analyzer script to verify rule matching, false-positive filters,

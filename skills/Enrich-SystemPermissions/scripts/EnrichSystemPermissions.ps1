@@ -1,4 +1,5 @@
-﻿param(
+﻿#requires -Version 5.1
+param(
     [Parameter(Mandatory=$false)]
     [string]$OutputPath = ".\system_permissions_audit.json",
     [Parameter(Mandatory=$false)]

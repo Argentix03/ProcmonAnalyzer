@@ -1,4 +1,5 @@
-﻿param (
+﻿#requires -Version 5.1
+param (
     [Parameter(Mandatory=$true)]
     [string]$JsonFeed,
 

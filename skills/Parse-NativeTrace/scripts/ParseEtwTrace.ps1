@@ -1,3 +1,4 @@
+#requires -Version 5.1
 param(
     [string]$EtlPath = (Join-Path $env:TEMP 'RawTrace.etl'),
     [string]$OutputPath = (Join-Path $env:TEMP 'NativeWritablePaths.csv'),
