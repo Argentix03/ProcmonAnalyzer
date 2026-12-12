@@ -531,6 +531,48 @@ async function* sseLines(body) {
     }
     if (buffer.trim()) yield buffer.trim();
 }
+const MISC_SCAN_SCRIPT = path.join(ROOT_DIR, 'skills', 'Misc-Scans', 'scripts', 'Invoke-MiscScan.ps1');
+const MISC_SCAN_REGISTRY = path.join(ROOT_DIR, 'skills', 'Misc-Scans', 'scans.json');
+
+// API: list the opt-in host-state scans (context only - never a lead source).
+app.get('/api/misc-scans', (req, res) => {
+    try {
+        const reg = JSON.parse(fs.readFileSync(MISC_SCAN_REGISTRY, 'utf8').replace(/^\uFEFF/, ''));
+        const scans = (reg.scans || []).map(s => ({
+            id: s.id, title: s.title, description: s.description,
+            requiredPrivilege: s.requiredPrivilege, mutating: !!s.mutating
+        }));
+        res.json({ success: true, scans });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// API: run one scan through the dispatcher into <project>/misc_scans (or the repo root).
+app.post('/api/misc-scans/run', (req, res) => {
+    try {
+        const id = String((req.body || {}).id || '');
+        if (!id) return res.status(400).json({ success: false, error: 'Missing scan id' });
+        const project = sanitizeProjectName(String((req.body || {}).project || ''));
+        const outDir = project ? path.join(PROJECTS_DIR, project, 'misc_scans') : path.join(ROOT_DIR, 'misc_scans');
+        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', MISC_SCAN_SCRIPT,
+            '-Scan', id, '-OutputDirectory', outDir, '-Quiet'];
+        execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 300000, windowsHide: true });
+        let meta = null;
+        const scanRoot = path.join(outDir, id);
+        if (fs.existsSync(scanRoot)) {
+            const runs = fs.readdirSync(scanRoot).sort();
+            const newest = runs[runs.length - 1];
+            if (newest) {
+                const metaPath = path.join(scanRoot, newest, 'scan.meta.json');
+                if (fs.existsSync(metaPath)) meta = JSON.parse(fs.readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, ''));
+            }
+        }
+        res.json({ success: true, id, outputDirectory: outDir, meta });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
 // API: published list prices used by the UI's cost estimate.
 app.get('/api/ai/pricing', (req, res) => {
     res.json({ success: true, unit: 'USD per 1M tokens', pricing: AI_PRICING, note: 'Estimates only; providers change list prices.' });

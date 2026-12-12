@@ -97,6 +97,48 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
+    // ── Misc scans (opt-in host-state context) ───────────────────────────
+    const miscScanSelect = document.getElementById('miscScanSelect');
+    const runMiscScanBtn = document.getElementById('runMiscScanBtn');
+    const miscScanStatus = document.getElementById('miscScanStatus');
+    if (miscScanSelect) {
+        fetch('/api/misc-scans').then(r => r.json()).then(d => {
+            if (!d.success) return;
+            miscScanSelect.innerHTML = '';
+            d.scans.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.id;
+                opt.textContent = s.title + '  [' + s.requiredPrivilege + ']';
+                miscScanSelect.appendChild(opt);
+            });
+        }).catch(() => {
+            miscScanSelect.innerHTML = '<option>Failed to load scans</option>';
+        });
+    }
+    if (runMiscScanBtn) {
+        runMiscScanBtn.addEventListener('click', async () => {
+            const id = miscScanSelect ? miscScanSelect.value : '';
+            const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
+            runMiscScanBtn.disabled = true;
+            if (miscScanStatus) miscScanStatus.textContent = 'Running ' + id + '...';
+            try {
+                const res = await fetch('/api/misc-scans/run', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: id, project: proj })
+                });
+                const d = await res.json();
+                if (d.success && d.meta) {
+                    miscScanStatus.textContent = 'Done: ' + id + ' (' + d.meta.durationSec + 's, exit ' + d.meta.exitCode + ')';
+                } else if (d.success) {
+                    miscScanStatus.textContent = 'Done: ' + id;
+                } else {
+                    miscScanStatus.textContent = 'Failed: ' + (d.error || id);
+                }
+            } catch (e) {
+                if (miscScanStatus) miscScanStatus.textContent = 'Failed: ' + e.message;
+            } finally { runMiscScanBtn.disabled = false; }
+        });
+    }
     if (closeScriptModal) {
         closeScriptModal.addEventListener('click', () => {
             scriptModal.classList.add('hidden');

@@ -25,7 +25,7 @@ It is built specifically to *not* miss good leads and *not* spam you with the we
 - **20+ exploitation primitives** including (new in rev 2): COM hijack, env-var hijack (SilentCleanup), App Execution Alias squat, PowerShell profile sinks, Electron `app.asar` tamper, `desktop.ini`/`.url`/`.theme` NTLM coercion, IFEO/AeDebug/Service-binary-path ACL anomalies, scheduled-task plant.
 - **Six built-in research prompts** for downstream agents: LPE, UAC Bypass, RCE / Lateral, Proxy Execution / LOLBin, Admin -> SYSTEM / Kernel, Read-Side Disclosure.
 - **Project Workspaces** for isolating different traces.
-- **Opt-in misc scans** (`skills/Misc-Scans`) for host-state context (credential readability, HID catalog, handle holders, subsystem DACLs) - never merged into the lead queue.
+- **Opt-in misc scans** (`skills/Misc-Scans`, CLI dispatcher + UI runner) for host-state context (credential readability, HID catalog, handle holders, subsystem DACLs) - never merged into the lead queue.
 - **Optional cognitive analysis** via the UI (Gemini, OpenAI, Claude, or DeepSeek - bring your own key; server-side env fallback: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`). Responses are streamed and the run reports token counts plus an estimated cost at list prices.
 - **Skill-based usage** — works fully agent-driven via `skills/Parse-ProcmonWriteables/SKILL.md` even without the UI.
 
