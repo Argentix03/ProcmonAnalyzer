@@ -30,6 +30,7 @@ typedef struct _PROCMONSEC_PING_RESPONSE {
     ULONG BufferedHandleEvents;
     ULONG FileCallbacksActive;   // Module 5: IoFileObjectType registration succeeded
     ULONG FileCallbackStatus;    // Module 5: NTSTATUS from ObRegisterCallbacks
+    ULONG FilterDeviceCount;     // Module 5 fallback: HID filter devices attached
 } PROCMONSEC_PING_RESPONSE, *PPROCMONSEC_PING_RESPONSE;
 
 typedef struct _PROCMONSEC_SD_REQUEST {

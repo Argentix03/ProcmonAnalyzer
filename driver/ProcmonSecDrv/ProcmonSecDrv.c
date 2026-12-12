@@ -42,6 +42,148 @@ static ULONG          g_DevWriteIdx = 0;
 static ULONG          g_DevReadIdx  = 0;
 static ULONG          g_DevCount    = 0;
 
+// Module 5 fallback: HID device-stack filter (IoFileObjectType callbacks are rejected on
+// Windows 11 22621 with STATUS_INVALID_PARAMETER -> 0xC000000D).
+#define PROCMONSEC_MAX_FILTERS 64
+static PDRIVER_OBJECT g_DriverObjectRef = NULL;
+static PDEVICE_OBJECT g_Filters[PROCMONSEC_MAX_FILTERS];
+static ULONG          g_FilterCount = 0;
+
+typedef struct _PROCMONSEC_FILTER_EXT {
+    PDEVICE_OBJECT LowerDevice;
+    ULONG          DeviceType;
+    WCHAR          DeviceName[260];
+} PROCMONSEC_FILTER_EXT, *PPROCMONSEC_FILTER_EXT;
+
+static VOID ProcmonSecGetDeviceName(PDEVICE_OBJECT DeviceObject, WCHAR *Buffer, ULONG BufferChars)
+{
+    typedef struct _PROCMONSEC_NAME_BUF { UNICODE_STRING Name; WCHAR Buf[260]; } PROCMONSEC_NAME_BUF;
+    PROCMONSEC_NAME_BUF nb;
+    ULONG len = 0;
+
+    if (Buffer == NULL || BufferChars == 0) return;
+    Buffer[0] = 0;
+    RtlZeroMemory(&nb, sizeof(nb));
+    if (NT_SUCCESS(ObQueryNameString(DeviceObject, (POBJECT_NAME_INFORMATION)&nb, sizeof(nb), &len)) &&
+        nb.Name.Buffer != NULL) {
+        ULONG chars = nb.Name.Length / sizeof(WCHAR);
+        if (chars >= BufferChars) chars = BufferChars - 1;
+        RtlCopyMemory(Buffer, nb.Name.Buffer, chars * sizeof(WCHAR));
+        Buffer[chars] = 0;
+    }
+}
+
+static VOID ProcmonSecRecordDeviceOpen(const WCHAR *DeviceName, USHORT NameBytes, ULONG DesiredAccess, ULONG DeviceType)
+{
+    KIRQL oldIrql;
+
+    KeAcquireSpinLock(&g_DevLock, &oldIrql);
+    {
+        PPROCMONSEC_DEVICE_EVENT ev = &g_DevRing[g_DevWriteIdx];
+        ev->CallerPid        = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        ev->CallerTid        = (ULONG)(ULONG_PTR)PsGetCurrentThreadId();
+        ev->DesiredAccess    = DesiredAccess;
+        ev->DeviceType       = DeviceType;
+        ev->DeviceNameLength = NameBytes;
+        RtlZeroMemory(ev->DeviceName, sizeof(ev->DeviceName));
+        if (NameBytes > 0 && DeviceName != NULL) {
+            if (NameBytes > sizeof(ev->DeviceName)) NameBytes = (USHORT)sizeof(ev->DeviceName);
+            RtlCopyMemory(ev->DeviceName, DeviceName, NameBytes);
+        }
+        KeQuerySystemTimePrecise(&ev->Timestamp);
+
+        g_DevWriteIdx = (g_DevWriteIdx + 1) % PROCMONSEC_DEVICE_RING_CAPACITY;
+        if (g_DevCount < PROCMONSEC_DEVICE_RING_CAPACITY) {
+            g_DevCount++;
+        } else {
+            g_DevReadIdx = (g_DevReadIdx + 1) % PROCMONSEC_DEVICE_RING_CAPACITY;
+        }
+    }
+    KeReleaseSpinLock(&g_DevLock, oldIrql);
+}
+
+static NTSTATUS DispatchPass(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PPROCMONSEC_FILTER_EXT ext = (PPROCMONSEC_FILTER_EXT)DeviceObject->DeviceExtension;
+
+    if (ext != NULL && ext->LowerDevice != NULL) {
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(ext->LowerDevice, Irp);
+    }
+    Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_INVALID_DEVICE_REQUEST;
+}
+
+static NTSTATUS ProcmonSecAttachHidFilters(VOID)
+{
+    UNICODE_STRING drvName;
+    PDRIVER_OBJECT hidDrv = NULL;
+    PDEVICE_OBJECT *list = NULL;
+    ULONG needed = 0, count = 0, i;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&drvName, L"\\Driver\\HidClass");
+    st = ObReferenceObjectByName(&drvName, OBJ_CASE_INSENSITIVE, NULL, 0,
+                                 IoDriverObjectType, KernelMode, NULL, (PVOID*)&hidDrv);
+    if (!NT_SUCCESS(st) || hidDrv == NULL) return st;
+
+    st = IoEnumerateDeviceObjectList(hidDrv, NULL, 0, &needed);
+    if (st == STATUS_BUFFER_TOO_SMALL && needed > 0) {
+        list = (PDEVICE_OBJECT*)ExAllocatePoolWithTag(NonPagedPool, needed, PROCMONSEC_POOL_TAG);
+        if (list != NULL) {
+            st = IoEnumerateDeviceObjectList(hidDrv, list, needed, &count);
+            if (!NT_SUCCESS(st)) count = 0;
+        }
+    }
+
+    if (list != NULL) {
+        for (i = 0; i < count && g_FilterCount < PROCMONSEC_MAX_FILTERS; i++) {
+            PDEVICE_OBJECT target = (PDEVICE_OBJECT)list[i];
+            PDEVICE_OBJECT filter = NULL;
+            PDEVICE_OBJECT lower = NULL;
+
+            if (NT_SUCCESS(IoCreateDevice(g_DriverObjectRef, sizeof(PROCMONSEC_FILTER_EXT),
+                                          NULL, FILE_DEVICE_UNKNOWN, 0, FALSE, &filter))) {
+                PPROCMONSEC_FILTER_EXT ext = (PPROCMONSEC_FILTER_EXT)filter->DeviceExtension;
+                RtlZeroMemory(ext, sizeof(*ext));
+                if (NT_SUCCESS(IoAttachDeviceToDeviceStackSafe(filter, target, &lower))) {
+                    ext->LowerDevice = lower;
+                    ext->DeviceType  = lower->DeviceType;
+                    ProcmonSecGetDeviceName(target, ext->DeviceName, RTL_NUMBER_OF(ext->DeviceName));
+                    filter->Flags |= (lower->Flags & (DO_BUFFERED_IO | DO_DIRECT_IO));
+                    filter->Flags &= ~DO_DEVICE_INITIALIZING;
+                    filter->DeviceType = lower->DeviceType;
+                    filter->Characteristics = lower->Characteristics;
+                    filter->AlignmentRequirement = lower->AlignmentRequirement;
+                    g_Filters[g_FilterCount++] = filter;
+                } else {
+                    IoDeleteDevice(filter);
+                }
+            }
+            ObDereferenceObject(target);
+        }
+        ExFreePoolWithTag(list, PROCMONSEC_POOL_TAG);
+    }
+
+    ObDereferenceObject(hidDrv);
+    return STATUS_SUCCESS;
+}
+
+static VOID ProcmonSecDetachHidFilters(VOID)
+{
+    ULONG i;
+    for (i = 0; i < g_FilterCount; i++) {
+        PPROCMONSEC_FILTER_EXT ext = (PPROCMONSEC_FILTER_EXT)g_Filters[i]->DeviceExtension;
+        if (ext != NULL && ext->LowerDevice != NULL) {
+            IoDetachDevice(ext->LowerDevice);
+        }
+        IoDeleteDevice(g_Filters[i]);
+    }
+    g_FilterCount = 0;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  MODULE 4: ObRegisterCallbacks Passive Cross-Process Handle Monitor
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -443,7 +585,27 @@ static NTSTATUS DispatchCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation(Irp);
     NTSTATUS status = STATUS_SUCCESS;
 
-    UNREFERENCED_PARAMETER(DeviceObject);
+    if (DeviceObject != g_DeviceObject) {
+        // Module 5 fallback: HID device-stack filter - log the open, then pass it down.
+        PPROCMONSEC_FILTER_EXT ext = (PPROCMONSEC_FILTER_EXT)DeviceObject->DeviceExtension;
+        if (irpSp->MajorFunction == IRP_MJ_CREATE && ext != NULL) {
+            ACCESS_MASK desired = 0;
+            if (irpSp->Parameters.Create.SecurityContext != NULL) {
+                desired = irpSp->Parameters.Create.SecurityContext->DesiredAccess;
+            }
+            ProcmonSecRecordDeviceOpen(ext->DeviceName,
+                                       (USHORT)(wcslen(ext->DeviceName) * sizeof(WCHAR)),
+                                       (ULONG)desired, ext->DeviceType);
+        }
+        if (ext != NULL && ext->LowerDevice != NULL) {
+            IoSkipCurrentIrpStackLocation(Irp);
+            return IoCallDriver(ext->LowerDevice, Irp);
+        }
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
 
     if (irpSp->MajorFunction == IRP_MJ_CREATE) {
         // Gate device access to callers holding SeDebugPrivilege (Administrators / SYSTEM)
@@ -462,14 +624,29 @@ static NTSTATUS DispatchCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
     PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation(Irp);
-    ULONG ioctl = irpSp->Parameters.DeviceIoControl.IoControlCode;
+    ULONG ioctl;
+
+    if (DeviceObject != g_DeviceObject) {
+        // HID filter device: pass every control IRP down untouched.
+        PPROCMONSEC_FILTER_EXT ext = (PPROCMONSEC_FILTER_EXT)DeviceObject->DeviceExtension;
+        if (ext != NULL && ext->LowerDevice != NULL) {
+            IoSkipCurrentIrpStackLocation(Irp);
+            return IoCallDriver(ext->LowerDevice, Irp);
+        }
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
+    ioctl = irpSp->Parameters.DeviceIoControl.IoControlCode;
     ULONG inLen = irpSp->Parameters.DeviceIoControl.InputBufferLength;
     ULONG outLen = irpSp->Parameters.DeviceIoControl.OutputBufferLength;
     PVOID sysBuf = Irp->AssociatedIrp.SystemBuffer;
     NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
     ULONG_PTR bytesReturned = 0;
 
-    UNREFERENCED_PARAMETER(DeviceObject);
+
 
     if (sysBuf == NULL) {
         status = STATUS_INVALID_PARAMETER;
@@ -490,6 +667,7 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             pPing->BufferedHandleEvents = g_RingCount;
             pPing->FileCallbacksActive  = (g_FileObRegHandle != NULL) ? 1 : 0;
             pPing->FileCallbackStatus   = (ULONG)g_FileCallbackStatus;
+            pPing->FilterDeviceCount    = g_FilterCount;
             bytesReturned = sizeof(PROCMONSEC_PING_RESPONSE);
             status = STATUS_SUCCESS;
             break;
@@ -631,6 +809,8 @@ static VOID DriverUnload(PDRIVER_OBJECT DriverObject)
         g_FileObRegHandle = NULL;
     }
 
+    ProcmonSecDetachHidFilters();
+
     if (g_ObRegHandle != NULL) {
         ObUnRegisterCallbacks(g_ObRegHandle);
         g_ObRegHandle = NULL;
@@ -679,6 +859,15 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
         return status;
     }
 
+    g_DriverObjectRef = DriverObject;
+
+    // Default every major to pass-through (filter devices forward; the control device rejects).
+    {
+        ULONG mj;
+        for (mj = 0; mj <= IRP_MJ_MAXIMUM_FUNCTION; mj++) {
+            DriverObject->MajorFunction[mj] = DispatchPass;
+        }
+    }
     DriverObject->MajorFunction[IRP_MJ_CREATE]         = DispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_CLOSE]          = DispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DispatchDeviceControl;
@@ -689,6 +878,10 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 
     RegisterHandleCallbacks();
     RegisterFileObjectCallbacks();
+
+    // Module 5 fallback: attach to the existing HidClass device stack. IoFileObjectType
+    // ObRegisterCallbacks is rejected on this build (STATUS_INVALID_PARAMETER).
+    ProcmonSecAttachHidFilters();
 
     return STATUS_SUCCESS;
 }
