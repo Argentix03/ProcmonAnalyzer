@@ -364,7 +364,11 @@ namespace ProcmonPhase4Driver {
 try {
     Add-Type -TypeDefinition $csharpDriverClient -Language CSharp -ErrorAction Stop
 } catch {
-    if (-not $_.Exception.Message.Contains("already exists")) {
+    if ($_.Exception.Message.Contains("already exists")) {
+        Write-Warning '[!] ProcmonSecDrv client already loaded in this session - the OLD type is still in use.'
+        Write-Warning '    Open a NEW elevated PowerShell window and dot-source the client again.'
+
+    } else {
         Write-Warning "Failed to compile NativeDriverClient: $($_.Exception.Message)"
     }
 }
