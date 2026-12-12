@@ -75,12 +75,15 @@ $rows = foreach ($e in $all) {
     # parser can join the event to the catalog by DeviceKey; fall back to the device object name.
     $iface = [string]$e.InterfacePath
     $devName = [string]$e.DeviceName
-    # The parser classifies `\Device\...` as a device object; `\??\HID#...` is not recognised.
-    # Prefer the device-object name, else normalise the interface link to a `\\?\` path.
-    if ($devName -match '^\\Device\\') {
+    # Prefer the interface link when it carries VID/PID (real hardware: HID#VID_...&COLxx),
+    # because that is what the catalog joins on. Otherwise the device-object name is used.
+    $ifaceStripped = $iface -replace '^\\\?\?\\', ''
+    if ($iface -match '(?i)VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') {
+        $path = $ifaceStripped
+    } elseif ($devName -match '^\\Device\\') {
         $path = $devName
     } elseif ($iface) {
-        $path = $iface -replace '^\\\?\?\\', '\\?\'
+        $path = ($iface -replace '^\\\?\?\\', '\\?\')
     } else {
         $path = $devName
     }

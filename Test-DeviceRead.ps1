@@ -124,6 +124,30 @@ try {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'skills\Capture-NativeTrace\scripts\CaptureNativeTrace.ps1') -Stop -OutputPath $etl -TraceName 'DeviceReadTestTrace' | Out-Null
     }
 
+    # ---------------------------------------------------------------------------
+    # 4. Parser: Module 5 CSV with a HID interface path joins by DeviceKey
+    # ---------------------------------------------------------------------------
+    Write-Host "[4] Parser device path with VID/PID" -ForegroundColor Cyan
+    $pdir = Join-Path $root 'parser'
+    New-Item -ItemType Directory -Force -Path $pdir | Out-Null
+    $csvPath = Join-Path $pdir 'DeviceTrace.csv'
+    $hdr = '"Time of Day","Process Name","PID","Operation","Path","Result","Detail","Integrity","Impersonating"'
+    $row = '"12:00:00.0000000","test.exe","1234","CreateFile","HID#VID_AAAA&PID_0001&MI_00&COL03#8&1&0&0002#{4d1e55b2-f16f-11cf-88cb-001111000030}","SUCCESS","Integrity: Unknown | Module5 HID filter create","Unknown","Unknown"'
+    @($hdr, $row) | Set-Content $csvPath -Encoding UTF8
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'skills\Parse-ProcmonWriteables\scripts\ParseProcmonTraceTestWritablePaths.ps1') -CsvPath $csvPath -OutputPath $pdir -Silent | Out-Null
+    $da = Join-Path $pdir 'device_access.json'
+    $entry = $null
+    if (Test-Path $da) {
+        $raw = Get-Content $da -Raw | ConvertFrom-Json
+        $arr = @($raw); if ($arr.Count -eq 1 -and $arr[0] -is [array]) { $arr = @($arr[0]) }
+        $entry = $arr | Where-Object { $_.DeviceKey } | Select-Object -First 1
+    }
+    Check ($null -ne $entry) 'device_access entry produced for HID interface path'
+    if ($null -ne $entry) {
+        Check ($entry.DeviceKey -eq 'VID_AAAA&PID_0001&MI_00&COL03') ('DeviceKey extracted (' + $entry.DeviceKey + ')')
+        Check ($entry.AnyRead -eq $true) 'device entry marked as a read'
+    }
+
     Write-Host ""
     if ($script:fails -eq 0) { Write-Host "Device-read regression: all passed" -ForegroundColor Green; exit 0 }
     Write-Host ("Device-read regression: {0} failed" -f $script:fails) -ForegroundColor Red
