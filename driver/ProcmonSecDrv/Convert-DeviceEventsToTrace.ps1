@@ -71,14 +71,19 @@ function Get-Name([uint32]$id) {
 
 $rows = foreach ($e in $all) {
     $ts = try { [DateTime]::FromFileTime([int64]$e.TimestampFileTime).ToString('HH:mm:ss.fffffff') } catch { '' }
+    # Prefer the interface symbolic link (it carries HID#VID_...&COLxx on real hardware) so the
+    # parser can join the event to the catalog by DeviceKey; fall back to the device object name.
+    $iface = [string]$e.InterfacePath
+    $devName = [string]$e.DeviceName
+    $path = if ($iface -match '(?i)HID#') { $iface } elseif ($devName) { $devName } else { $iface }
     [PSCustomObject]@{
         'Time of Day'   = $ts
         'Process Name'  = (Get-Name ([uint32]$e.CallerPid))
         'PID'           = $e.CallerPid
         'Operation'     = 'CreateFile'
-        'Path'          = [string]$e.DeviceName
+        'Path'          = $path
         'Result'        = 'SUCCESS'
-        'Detail'        = ('Integrity: Unknown | Module5 FileObject create | DesiredAccess=0x{0:X8} DeviceType=0x{1:X}' -f $e.DesiredAccess, $e.DeviceType)
+        'Detail'        = ('Integrity: Unknown | Module5 HID filter create | DesiredAccess=0x{0:X8} DeviceType=0x{1:X} DeviceObject={2} Interface={3}' -f $e.DesiredAccess, $e.DeviceType, $devName, $iface)
         'Integrity'     = 'Unknown'
         'Impersonating' = 'Unknown'
     }

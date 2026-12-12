@@ -56,6 +56,7 @@ typedef struct _PROCMONSEC_FILTER_EXT {
     PDEVICE_OBJECT LowerDevice;
     ULONG          DeviceType;
     WCHAR          DeviceName[260];
+    WCHAR          InterfacePath[260];
 } PROCMONSEC_FILTER_EXT, *PPROCMONSEC_FILTER_EXT;
 
 static VOID ProcmonSecGetDeviceName(PDEVICE_OBJECT DeviceObject, WCHAR *Buffer, ULONG BufferChars)
@@ -76,7 +77,7 @@ static VOID ProcmonSecGetDeviceName(PDEVICE_OBJECT DeviceObject, WCHAR *Buffer, 
     }
 }
 
-static VOID ProcmonSecRecordDeviceOpen(const WCHAR *DeviceName, USHORT NameBytes, ULONG DesiredAccess, ULONG DeviceType)
+static VOID ProcmonSecRecordDeviceOpen(const WCHAR *DeviceName, USHORT NameBytes, ULONG DesiredAccess, ULONG DeviceType, const WCHAR *InterfacePath)
 {
     KIRQL oldIrql;
 
@@ -92,6 +93,12 @@ static VOID ProcmonSecRecordDeviceOpen(const WCHAR *DeviceName, USHORT NameBytes
         if (NameBytes > 0 && DeviceName != NULL) {
             if (NameBytes > sizeof(ev->DeviceName)) NameBytes = (USHORT)sizeof(ev->DeviceName);
             RtlCopyMemory(ev->DeviceName, DeviceName, NameBytes);
+        }
+        RtlZeroMemory(ev->InterfacePath, sizeof(ev->InterfacePath));
+        if (InterfacePath != NULL) {
+            ULONG ifChars = (ULONG)wcslen(InterfacePath);
+            if (ifChars >= RTL_NUMBER_OF(ev->InterfacePath)) ifChars = RTL_NUMBER_OF(ev->InterfacePath) - 1;
+            RtlCopyMemory(ev->InterfacePath, InterfacePath, ifChars * sizeof(WCHAR));
         }
         KeQuerySystemTimePrecise(&ev->Timestamp);
 
@@ -123,7 +130,7 @@ static NTSTATUS DispatchPass(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 static const GUID ProcmonSecHidInterfaceGuid =
     { 0x4D1E55B2, 0xF16F, 0x11CF, { 0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
 
-static NTSTATUS ProcmonSecAttachOneFilter(PDEVICE_OBJECT TargetDevice)
+static NTSTATUS ProcmonSecAttachOneFilter(PDEVICE_OBJECT TargetDevice, const WCHAR *InterfacePath)
 {
     PDEVICE_OBJECT filter = NULL;
     PDEVICE_OBJECT lower = NULL;
@@ -141,6 +148,11 @@ static NTSTATUS ProcmonSecAttachOneFilter(PDEVICE_OBJECT TargetDevice)
         ext->LowerDevice = lower;
         ext->DeviceType  = lower->DeviceType;
         ProcmonSecGetDeviceName(TargetDevice, ext->DeviceName, RTL_NUMBER_OF(ext->DeviceName));
+        if (InterfacePath != NULL) {
+            ULONG ifChars = (ULONG)wcslen(InterfacePath);
+            if (ifChars >= RTL_NUMBER_OF(ext->InterfacePath)) ifChars = RTL_NUMBER_OF(ext->InterfacePath) - 1;
+            RtlCopyMemory(ext->InterfacePath, InterfacePath, ifChars * sizeof(WCHAR));
+        }
         filter->Flags |= (lower->Flags & (DO_BUFFERED_IO | DO_DIRECT_IO));
         filter->Flags &= ~DO_DEVICE_INITIALIZING;
         filter->DeviceType = lower->DeviceType;
@@ -182,7 +194,7 @@ static VOID ProcmonSecAttachByDriverName(VOID)
     }
     if (list != NULL) {
         for (i = 0; i < count; i++) {
-            ProcmonSecAttachOneFilter((PDEVICE_OBJECT)list[i]);
+            ProcmonSecAttachOneFilter((PDEVICE_OBJECT)list[i], NULL);
             ObDereferenceObject((PDEVICE_OBJECT)list[i]);
         }
         ExFreePoolWithTag(list, PROCMONSEC_POOL_TAG);
@@ -210,7 +222,7 @@ static NTSTATUS ProcmonSecAttachHidFilters(VOID)
             RtlInitUnicodeString(&link, p);
             if (NT_SUCCESS(IoGetDeviceObjectPointer(&link, FILE_READ_ATTRIBUTES, &fileObj, &devObj))) {
                 found++;
-                ProcmonSecAttachOneFilter(devObj);
+                ProcmonSecAttachOneFilter(devObj, p);
                 ObDereferenceObject(fileObj);
             }
         }
@@ -649,7 +661,7 @@ static NTSTATUS DispatchCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             }
             ProcmonSecRecordDeviceOpen(ext->DeviceName,
                                        (USHORT)(wcslen(ext->DeviceName) * sizeof(WCHAR)),
-                                       (ULONG)desired, ext->DeviceType);
+                                       (ULONG)desired, ext->DeviceType, ext->InterfacePath);
         }
         if (ext != NULL && ext->LowerDevice != NULL) {
             IoSkipCurrentIrpStackLocation(Irp);

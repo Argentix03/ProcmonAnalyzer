@@ -183,6 +183,7 @@ namespace ProcmonPhase4Driver {
 
         public class LiveKernelDeviceInfo {
             public string DeviceName;
+            public string InterfacePath;
             public uint DeviceType;
             public uint Characteristics;
             public bool HasSecureOpen;
@@ -300,6 +301,7 @@ namespace ProcmonPhase4Driver {
             public uint DesiredAccess;
             public uint DeviceType;
             public string DeviceName;
+            public string InterfacePath;
             public long TimestampFileTime;
         }
 
@@ -308,8 +310,8 @@ namespace ProcmonPhase4Driver {
             IntPtr h = OpenDriverDevice();
             if (h == IntPtr.Zero) return list;
             try {
-                // PROCMONSEC_DEVICE_EVENT = 4+4+4+4+4 + (260*2) + 8 = 548 bytes (#pragma pack(1))
-                const int evSize = 548;
+                // PROCMONSEC_DEVICE_EVENT = 4+4+4+4+4 + (260*2) + (260*2) + 8 = 1068 bytes (#pragma pack(1))
+                const int evSize = 1068;
                 byte[] outBuf = new byte[4 + (64 * evSize)];
                 int ret = 0;
                 if (DeviceIoControl(h, IOCTL_PROCMONSEC_DRAIN_DEVICE_EVENTS, null, 0, outBuf, outBuf.Length, out ret, IntPtr.Zero) && ret >= 4) {
@@ -324,7 +326,8 @@ namespace ProcmonPhase4Driver {
                         uint nameLen         = BitConverter.ToUInt32(outBuf, off + 16);
                         if (nameLen > 520) { nameLen = 520; }
                         ev.DeviceName        = System.Text.Encoding.Unicode.GetString(outBuf, off + 20, (int)nameLen);
-                        ev.TimestampFileTime = BitConverter.ToInt64(outBuf, off + 540);
+                        ev.InterfacePath     = System.Text.Encoding.Unicode.GetString(outBuf, off + 540, 520).TrimEnd('\0');
+                        ev.TimestampFileTime = BitConverter.ToInt64(outBuf, off + 1060);
                         list.Add(ev);
                     }
                 }

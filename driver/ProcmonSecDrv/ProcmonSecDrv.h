@@ -110,7 +110,8 @@ typedef struct _PROCMONSEC_DEVICE_EVENT {
     ULONG   DesiredAccess;
     ULONG   DeviceType;
     ULONG   DeviceNameLength;      // bytes, not including NUL
-    WCHAR   DeviceName[260];
+    WCHAR   DeviceName[260];       // device object name, e.g. \Device\HID#...
+    WCHAR   InterfacePath[260];    // interface symbolic link, e.g. \??\HID#VID_...&COL03#...
     LARGE_INTEGER Timestamp;
 } PROCMONSEC_DEVICE_EVENT, *PPROCMONSEC_DEVICE_EVENT;
 
