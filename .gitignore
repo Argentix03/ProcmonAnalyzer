@@ -41,3 +41,4 @@ test_upload.js
 # IDA workspaces / disassembly artifacts (host-specific, large)
 _ida/
 ida_*
+misc_scans/
