@@ -2176,10 +2176,17 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
                           else { "UsagePage 0x$($upInt.ToString('X2'))" }
             $holderSess = if ($null -ne $h.SessionId) { [int]$h.SessionId } else { -1 }
             $consoleSess = if ($null -ne $dha.ConsoleSessionId) { [int]$dha.ConsoleSessionId } else { -1 }
+            $holderUser = if ($h.SessionUser) { [string]$h.SessionUser } else { '' }
+            $consoleUser = ''
+            if ($dha.Sessions) {
+                $cs = @($dha.Sessions) | Where-Object { [int]$_.Id -eq $consoleSess } | Select-Object -First 1
+                if ($cs) { $consoleUser = [string]$cs.User }
+            }
+            $crossUser = ($holderUser -ne '' -and $consoleUser -ne '' -and $holderUser -ne $consoleUser)
             $crossSession = ($holderSess -ge 0 -and $consoleSess -ge 0 -and $holderSess -ne $consoleSess)
             $sessionScope = if ($holderSess -lt 0 -or $consoleSess -lt 0) { 'Session scope unknown' }
-                            elseif ($crossSession) { "Cross-session: holder in session $holderSess, console session $consoleSess" }
-                            else { "Same session as console (session $holderSess)" }
+                            elseif ($crossSession) { "Cross-session: holder in session $holderSess$(if ($holderUser) { " ($holderUser)" }), console session $consoleSess$(if ($consoleUser) { " ($consoleUser)" })" + $(if ($crossUser) { ' - DIFFERENT USER' } else { '' }) }
+                            else { "Same session as console (session $holderSess$(if ($holderUser) { ", $holderUser" }))" }
             $ownerPriv = ([string]$h.Integrity -in @('High', 'System', 'Protected Process'))
             $readableFrom = if ($cat) {
                 if ($cat.CanRead -eq $true) { 'Device DACL allows read (open probe succeeded)' }
@@ -2231,6 +2238,9 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
                 SessionScope = $sessionScope
                 HolderSessionId = $holderSess
                 ConsoleSessionId = $consoleSess
+                HolderSessionUser = $holderUser
+                ConsoleSessionUser = $consoleUser
+                CrossUser = $crossUser
                 Provenance = if ($dha.Elevated) { 'handle-audit-elevated' } else { 'handle-audit-standard-user' }
             })
             $dhaAdded++

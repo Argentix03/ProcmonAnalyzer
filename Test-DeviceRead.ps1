@@ -44,11 +44,15 @@ try {
         GeneratedAt = '2026-01-01T00:00:00Z'
         Elevated = $true
         ConsoleSessionId = 1
+        Sessions = @(
+            @{ Id = 1; Name = 'Console'; State = 'Active'; User = 'TEST\console' },
+            @{ Id = 2; Name = 'RDP-Tcp#3'; State = 'Active'; User = 'TEST\admin' }
+        )
         DeviceHandles = @(
-            @{ ProcessName = 'same.exe';   ProcessId = 101; Integrity = 'Medium'; SessionId = 1; SameSessionAsConsole = $true;  GrantedAccess = '0x0012019F'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL03'; ObjectName = '\Device\00000001' },
-            @{ ProcessName = 'cross.exe';  ProcessId = 102; Integrity = 'Medium'; SessionId = 2; SameSessionAsConsole = $false; GrantedAccess = '0x0012019F'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL03'; ObjectName = '\Device\00000001' },
-            @{ ProcessName = 'system.exe'; ProcessId = 4;   Integrity = 'System'; SessionId = 1; SameSessionAsConsole = $true;  GrantedAccess = '0x0012019F'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL03'; ObjectName = '\Device\00000001' },
-            @{ ProcessName = 'other.exe';  ProcessId = 103; Integrity = 'Medium'; SessionId = 1; SameSessionAsConsole = $true;  GrantedAccess = '0x00120089'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL02'; ObjectName = '\Device\00000002' }
+            @{ ProcessName = 'same.exe';   ProcessId = 101; Integrity = 'Medium'; SessionId = 1; SessionUser = 'TEST\console'; SameSessionAsConsole = $true;  GrantedAccess = '0x0012019F'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL03'; ObjectName = '\Device\00000001' },
+            @{ ProcessName = 'cross.exe';  ProcessId = 102; Integrity = 'Medium'; SessionId = 2; SessionUser = 'TEST\admin';   SameSessionAsConsole = $false; GrantedAccess = '0x0012019F'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL03'; ObjectName = '\Device\00000001' },
+            @{ ProcessName = 'system.exe'; ProcessId = 4;   Integrity = 'System'; SessionId = 1; SessionUser = 'TEST\console'; SameSessionAsConsole = $true;  GrantedAccess = '0x0012019F'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL03'; ObjectName = '\Device\00000001' },
+            @{ ProcessName = 'other.exe';  ProcessId = 103; Integrity = 'Medium'; SessionId = 1; SessionUser = 'TEST\console'; SameSessionAsConsole = $true;  GrantedAccess = '0x00120089'; ReadAccess = $true;  DeviceKey = 'VID_AAAA&PID_0001&MI_00&COL02'; ObjectName = '\Device\00000002' }
         )
     } | ConvertTo-Json -Depth 5
     $dha | Set-Content (Join-Path $run 'device_handles.json') -Encoding UTF8
@@ -76,6 +80,9 @@ try {
     Check ($same.InputClass -like '*mirror heuristic*') 'InputClass classifies the vendor mirror'
     Check ($same.DeviceUsagePage -eq '0xFFC0' -and $same.DeviceUsage -eq '0x0002') 'usage page/usage carried on the lead'
     Check ($same.HolderSessionId -eq 1 -and $same.ConsoleSessionId -eq 1) 'holder/console session ids carried'
+    Check ($same.HolderSessionUser -eq 'TEST\console' -and $same.ConsoleSessionUser -eq 'TEST\console') 'session users carried'
+    Check ($cross.CrossUser -eq $true) 'cross-user flag set for a different session user'
+    Check ($cross.SessionScope -match 'DIFFERENT USER') 'cross-user named in SessionScope'
     Check ($same.DetailedReason -match 'DATA CLASS' -and $same.DetailedReason -match 'SCOPE' -and $same.DetailedReason -match 'BOUNDARY') 'reasoning asks data-class/scope/boundary'
     Check ($same.DetailedReason -notmatch '(?i)malicious') 'reasoning does not ask about malware intent'
     Check ($same.Provenance -eq 'handle-audit-elevated') 'provenance labels the evidence class'

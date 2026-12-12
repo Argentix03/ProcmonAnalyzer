@@ -80,6 +80,58 @@ public static class Dha {
     [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
     public static int ActiveConsoleSession() { return (int)WTSGetActiveConsoleSessionId(); }
 
+    // WTS session enumeration: maps a holder's session id to a user/state.
+    public class SessionInfo { public int Id; public string Name = ""; public string State = ""; public string User = ""; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WTS_SESSION_INFO { public int SessionId; public IntPtr pWinStationName; public int State; }
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version, out IntPtr sessions, out int count);
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll")]
+    static extern void WTSFreeMemory(IntPtr memory);
+
+    static string WtsString(int sessionId, int infoClass) {
+        IntPtr buf; int bytes;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, infoClass, out buf, out bytes)) return "";
+        try { return buf == IntPtr.Zero ? "" : Marshal.PtrToStringUni(buf); }
+        finally { WTSFreeMemory(buf); }
+    }
+
+    public static SessionInfo[] ListSessions() {
+        var list = new List<SessionInfo>();
+        IntPtr buf; int count;
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out buf, out count)) return list.ToArray();
+        try {
+            int size = Marshal.SizeOf(typeof(WTS_SESSION_INFO));
+            for (int i = 0; i < count; i++) {
+                var si = (WTS_SESSION_INFO)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * size), typeof(WTS_SESSION_INFO));
+                var info = new SessionInfo();
+                info.Id = si.SessionId;
+                info.Name = si.pWinStationName == IntPtr.Zero ? "" : Marshal.PtrToStringUni(si.pWinStationName);
+                switch (si.State) {
+                    case 0: info.State = "Active"; break;
+                    case 1: info.State = "Connected"; break;
+                    case 2: info.State = "ConnectQuery"; break;
+                    case 3: info.State = "Shadow"; break;
+                    case 4: info.State = "Disconnected"; break;
+                    case 5: info.State = "Idle"; break;
+                    case 6: info.State = "Listen"; break;
+                    case 7: info.State = "Reset"; break;
+                    case 8: info.State = "Down"; break;
+                    default: info.State = "Unknown"; break;
+                }
+                string user = WtsString(si.SessionId, 5);   // WTSUserName
+                string domain = WtsString(si.SessionId, 7); // WTSDomainName
+                info.User = string.IsNullOrEmpty(user) ? "" : (string.IsNullOrEmpty(domain) ? user : domain + "\\" + user);
+                list.Add(info);
+            }
+        } finally { WTSFreeMemory(buf); }
+        return list.ToArray();
+    }
+
     public class Entry { public int Pid; public long Handle; public uint Access; public string Name = ""; public string Integrity = "Unknown"; public int SessionId = -1; }
 
     const int SysExtHandleInfo = 64;
@@ -291,6 +343,9 @@ if (-not $Silent) {
 $totalHandles = 0; $scanned = 0; $skipped = ''; $truncated = $false; $timedOut = 0
 $deadlineTicks = if ($TimeoutSeconds -gt 0) { [DateTime]::UtcNow.AddSeconds($TimeoutSeconds).Ticks } else { 0 }
 $script:consoleSession = [Dha]::ActiveConsoleSession()
+$sessions = [Dha]::ListSessions()
+$sessionMap = @{}
+foreach ($s in $sessions) { $sessionMap[[int]$s.Id] = $s }
 $entries = [Dha]::Enumerate([int[]]$targets, [bool]$IncludeNonHid, [string[]]@($deviceMap.Keys), $MaxHandlesPerProcess, $QueryTimeoutMs, $deadlineTicks, [ref]$totalHandles, [ref]$scanned, [ref]$skipped, [ref]$truncated, [ref]$timedOut)
 
 $procNames = @{}
@@ -317,6 +372,9 @@ foreach ($e in $entries) {
         Integrity     = $e.Integrity
         SessionId     = $e.SessionId
         SameSessionAsConsole = ($script:consoleSession -ge 0 -and $e.SessionId -eq $script:consoleSession)
+        SessionName   = if ($sessionMap.ContainsKey([int]$e.SessionId)) { $sessionMap[[int]$e.SessionId].Name } else { '' }
+        SessionState  = if ($sessionMap.ContainsKey([int]$e.SessionId)) { $sessionMap[[int]$e.SessionId].State } else { 'Unknown' }
+        SessionUser   = if ($sessionMap.ContainsKey([int]$e.SessionId)) { $sessionMap[[int]$e.SessionId].User } else { '' }
         Handle        = ('0x{0:X}' -f $e.Handle)
         GrantedAccess = ('0x{0:X8}' -f $e.Access)
         ReadAccess    = $read
@@ -337,6 +395,7 @@ $out = [PSCustomObject]@{
     CatalogUsed       = $catalogUsed
     PdoDeviceMapCount = $deviceMap.Count
     ConsoleSessionId  = $script:consoleSession
+    Sessions          = @($sessions | ForEach-Object { [PSCustomObject]@{ Id = $_.Id; Name = $_.Name; State = $_.State; User = $_.User } })
     TotalHandles      = $totalHandles
     FileHandlesScanned = $scanned
     SkippedProcesses  = $skipped
