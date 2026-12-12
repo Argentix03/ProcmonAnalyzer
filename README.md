@@ -31,6 +31,13 @@ It is built specifically to *not* miss good leads and *not* spam you with the we
 
 ## UI Setup
 
+```powershell
+.\Setup.ps1      # checks PowerShell/Node, installs ui deps, reports optional driver toolchain
+.\Start-UI.ps1   # serves http://localhost:3000 (use -Port 8080 to change)
+```
+
+Manual equivalent:
+
 ```bash
 cd ui
 npm install
