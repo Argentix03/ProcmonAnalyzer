@@ -119,7 +119,43 @@ static NTSTATUS DispatchPass(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
-static NTSTATUS ProcmonSecAttachHidFilters(VOID)
+// GUID_DEVINTERFACE_HID {4D1E55B2-F16F-11CF-88CB-001111000030}
+static const GUID ProcmonSecHidInterfaceGuid =
+    { 0x4D1E55B2, 0xF16F, 0x11CF, { 0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
+
+static NTSTATUS ProcmonSecAttachOneFilter(PDEVICE_OBJECT TargetDevice)
+{
+    PDEVICE_OBJECT filter = NULL;
+    PDEVICE_OBJECT lower = NULL;
+
+    if (g_FilterCount >= PROCMONSEC_MAX_FILTERS) return STATUS_INSUFFICIENT_RESOURCES;
+    if (!NT_SUCCESS(IoCreateDevice(g_DriverObjectRef, sizeof(PROCMONSEC_FILTER_EXT),
+                                   NULL, FILE_DEVICE_UNKNOWN, 0, FALSE, &filter))) {
+        g_FilterAttachFailures++;
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    if (NT_SUCCESS(IoAttachDeviceToDeviceStackSafe(filter, TargetDevice, &lower))) {
+        PPROCMONSEC_FILTER_EXT ext = (PPROCMONSEC_FILTER_EXT)filter->DeviceExtension;
+        RtlZeroMemory(ext, sizeof(*ext));
+        ext->LowerDevice = lower;
+        ext->DeviceType  = lower->DeviceType;
+        ProcmonSecGetDeviceName(TargetDevice, ext->DeviceName, RTL_NUMBER_OF(ext->DeviceName));
+        filter->Flags |= (lower->Flags & (DO_BUFFERED_IO | DO_DIRECT_IO));
+        filter->Flags &= ~DO_DEVICE_INITIALIZING;
+        filter->DeviceType = lower->DeviceType;
+        filter->Characteristics = lower->Characteristics;
+        filter->AlignmentRequirement = lower->AlignmentRequirement;
+        g_Filters[g_FilterCount++] = filter;
+        return STATUS_SUCCESS;
+    }
+
+    g_FilterAttachFailures++;
+    IoDeleteDevice(filter);
+    return STATUS_UNSUCCESSFUL;
+}
+
+static VOID ProcmonSecAttachByDriverName(VOID)
 {
     UNICODE_STRING drvName;
     PDRIVER_OBJECT hidDrv = NULL;
@@ -130,8 +166,10 @@ static NTSTATUS ProcmonSecAttachHidFilters(VOID)
     RtlInitUnicodeString(&drvName, L"\\Driver\\HidClass");
     st = ObReferenceObjectByName(&drvName, OBJ_CASE_INSENSITIVE, NULL, 0,
                                  IoDriverObjectType, KernelMode, NULL, (PVOID*)&hidDrv);
-    g_FilterDriverStatus = (ULONG)st;
-    if (!NT_SUCCESS(st) || hidDrv == NULL) return st;
+    if (!NT_SUCCESS(st) || hidDrv == NULL) {
+        g_FilterDriverStatus = (ULONG)st;
+        return;
+    }
 
     st = IoEnumerateDeviceObjectList(hidDrv, NULL, 0, &needed);
     g_FilterDevicesFound = needed / sizeof(PDEVICE_OBJECT);
@@ -142,40 +180,51 @@ static NTSTATUS ProcmonSecAttachHidFilters(VOID)
             if (!NT_SUCCESS(st)) count = 0;
         }
     }
-
     if (list != NULL) {
-        for (i = 0; i < count && g_FilterCount < PROCMONSEC_MAX_FILTERS; i++) {
-            PDEVICE_OBJECT target = (PDEVICE_OBJECT)list[i];
-            PDEVICE_OBJECT filter = NULL;
-            PDEVICE_OBJECT lower = NULL;
-
-            if (NT_SUCCESS(IoCreateDevice(g_DriverObjectRef, sizeof(PROCMONSEC_FILTER_EXT),
-                                          NULL, FILE_DEVICE_UNKNOWN, 0, FALSE, &filter))) {
-                PPROCMONSEC_FILTER_EXT ext = (PPROCMONSEC_FILTER_EXT)filter->DeviceExtension;
-                RtlZeroMemory(ext, sizeof(*ext));
-                if (NT_SUCCESS(IoAttachDeviceToDeviceStackSafe(filter, target, &lower))) {
-                    ext->LowerDevice = lower;
-                    ext->DeviceType  = lower->DeviceType;
-                    ProcmonSecGetDeviceName(target, ext->DeviceName, RTL_NUMBER_OF(ext->DeviceName));
-                    filter->Flags |= (lower->Flags & (DO_BUFFERED_IO | DO_DIRECT_IO));
-                    filter->Flags &= ~DO_DEVICE_INITIALIZING;
-                    filter->DeviceType = lower->DeviceType;
-                    filter->Characteristics = lower->Characteristics;
-                    filter->AlignmentRequirement = lower->AlignmentRequirement;
-                    g_Filters[g_FilterCount++] = filter;
-                } else {
-                    IoDeleteDevice(filter);
-                }
-            }
-            ObDereferenceObject(target);
+        for (i = 0; i < count; i++) {
+            ProcmonSecAttachOneFilter((PDEVICE_OBJECT)list[i]);
+            ObDereferenceObject((PDEVICE_OBJECT)list[i]);
         }
         ExFreePoolWithTag(list, PROCMONSEC_POOL_TAG);
     }
-
     ObDereferenceObject(hidDrv);
-    return STATUS_SUCCESS;
 }
 
+static NTSTATUS ProcmonSecAttachHidFilters(VOID)
+{
+    PWSTR list = NULL;
+    PWSTR p;
+    NTSTATUS st;
+    ULONG found = 0;
+
+    // Preferred: enumerate HID device interfaces. This does not depend on the driver object
+    // name, which is not \Driver\HidClass on every build (22621: STATUS_OBJECT_NAME_NOT_FOUND).
+    st = IoGetDeviceInterfaces(&ProcmonSecHidInterfaceGuid, NULL, 0, &list);
+    g_FilterDriverStatus = (ULONG)st;
+    if (NT_SUCCESS(st) && list != NULL) {
+        for (p = list; *p != L'\0'; p += wcslen(p) + 1) {
+            UNICODE_STRING link;
+            PFILE_OBJECT fileObj = NULL;
+            PDEVICE_OBJECT devObj = NULL;
+
+            RtlInitUnicodeString(&link, p);
+            if (NT_SUCCESS(IoGetDeviceObjectPointer(&link, FILE_READ_ATTRIBUTES, &fileObj, &devObj))) {
+                found++;
+                ProcmonSecAttachOneFilter(devObj);
+                ObDereferenceObject(fileObj);
+            }
+        }
+        ExFreePool(list);
+    }
+    g_FilterDevicesFound = found;
+
+    // Fallback: walk the HidClass driver object (older builds where interfaces are not listed).
+    if (g_FilterCount == 0) {
+        ProcmonSecAttachByDriverName();
+    }
+
+    return STATUS_SUCCESS;
+}
 static VOID ProcmonSecDetachHidFilters(VOID)
 {
     ULONG i;
