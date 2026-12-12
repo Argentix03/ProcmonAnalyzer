@@ -47,6 +47,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const apiStatus = document.getElementById('apiStatus');
     const saveApiBtn = document.getElementById('saveApiBtn');
     const tokensUsedStat = document.getElementById('tokensUsedStat');
+    const costUsedStat = document.getElementById('costUsedStat');
     const modelSelect = document.getElementById('modelSelect');
     const providerSelect = document.getElementById('providerSelect');
     const providerHint = document.getElementById('providerHint');
@@ -152,6 +153,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
     let tokensUsed = parseInt(localStorage.getItem('ai_tokens_used')) || 0;
+    let costUsed = parseFloat(localStorage.getItem('ai_cost_usd')) || 0;
 
     function escapeHtml(str) {
         if (str === null || str === undefined) return '';
@@ -233,6 +235,7 @@ document.addEventListener('DOMContentLoaded', () => {
         loadModels(aiProvider, savedApiKey);
     }
     tokensUsedStat.textContent = tokensUsed.toLocaleString();
+    if (costUsedStat) costUsedStat.textContent = '$' + costUsed.toFixed(4);
 
     // Fetch available projects
     function loadProjects() {
@@ -1362,6 +1365,11 @@ document.addEventListener('DOMContentLoaded', () => {
                             let newTotal = oldTotal + payload.finalTokens;
                             localStorage.setItem('ai_tokens_used', newTotal);
                             tokensUsedStat.textContent = newTotal.toLocaleString();
+                            if (payload.estimatedCostUsd) {
+                                costUsed += payload.estimatedCostUsd;
+                                localStorage.setItem('ai_cost_usd', costUsed);
+                                if (costUsedStat) costUsedStat.textContent = '$' + costUsed.toFixed(4);
+                            }
                             triggerAIBtn.classList.remove('hidden');
                             
                             // Synchronize newly analyzed state back to disk

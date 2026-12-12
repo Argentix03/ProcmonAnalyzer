@@ -387,18 +387,61 @@ function providerKey(provider, apiKey) {
     return (apiKey && String(apiKey).trim()) || process.env[AI_PROVIDERS[provider].keyEnv] || '';
 }
 
-// Returns { text, tokens }. Throws an Error carrying .status on HTTP failure so the existing
-// 429/backoff loop keeps working across providers.
-async function callAI(provider, apiKey, modelId, prompt) {
+// Published list prices, USD per 1M tokens. Estimates only - providers change these.
+const AI_PRICING = {
+    gemini: {
+        'gemini-2.5-flash': { in: 0.30, out: 2.50 },
+        'gemini-2.5-pro':   { in: 1.25, out: 10.00 },
+        'gemini-2.0-flash': { in: 0.10, out: 0.40 }
+    },
+    openai: {
+        'gpt-4o-mini':  { in: 0.15, out: 0.60 },
+        'gpt-4o':       { in: 2.50, out: 10.00 },
+        'gpt-4.1-mini': { in: 0.40, out: 1.60 },
+        'gpt-4.1':      { in: 2.00, out: 8.00 }
+    },
+    anthropic: {
+        'claude-sonnet-4-5':       { in: 3.00, out: 15.00 },
+        'claude-haiku-4-5':        { in: 1.00, out: 5.00 },
+        'claude-opus-4-1':         { in: 15.00, out: 75.00 },
+        'claude-3-5-sonnet-latest': { in: 3.00, out: 15.00 }
+    },
+    deepseek: {
+        'deepseek-chat':     { in: 0.27, out: 1.10 },
+        'deepseek-reasoner': { in: 0.55, out: 2.19 }
+    }
+};
+
+function estimateCostUsd(provider, model, inputTokens, outputTokens) {
+    const table = AI_PRICING[provider] || {};
+    const price = table[model] || Object.values(table)[0] || { in: 0, out: 0 };
+    return ((inputTokens || 0) / 1e6) * price.in + ((outputTokens || 0) / 1e6) * price.out;
+}
+
+function approxTokens(text) { return Math.max(1, Math.ceil(String(text || '').length / 4)); }
+
+// Streams provider output through onDelta and returns
+// { text, tokens, inputTokens, outputTokens }. Throws an Error carrying .status on HTTP failure
+// so the existing 429/backoff loop keeps working across providers.
+async function callAI(provider, apiKey, modelId, prompt, onDelta) {
     const cfg = AI_PROVIDERS[provider];
     const model = modelId || cfg.models[0];
+    const emit = (t) => { if (t && typeof onDelta === 'function') onDelta(t); };
 
     if (provider === 'gemini') {
         const genAI = new GoogleGenerativeAI(apiKey);
         const gm = genAI.getGenerativeModel({ model });
-        const result = await gm.generateContent(prompt);
-        const tokens = (result.response.usageMetadata && result.response.usageMetadata.totalTokenCount) || 150;
-        return { text: result.response.text(), tokens };
+        const streamResult = await gm.generateContentStream(prompt);
+        let text = '';
+        for await (const chunk of streamResult.stream) {
+            const t = chunk.text();
+            if (t) { text += t; emit(t); }
+        }
+        const final = await streamResult.response;
+        const um = (final && final.usageMetadata) || {};
+        const inputTokens = um.promptTokenCount || approxTokens(prompt);
+        const outputTokens = um.candidatesTokenCount || approxTokens(text);
+        return { text, tokens: inputTokens + outputTokens, inputTokens, outputTokens };
     }
 
     if (provider === 'anthropic') {
@@ -409,26 +452,41 @@ async function callAI(provider, apiKey, modelId, prompt) {
                 'x-api-key': apiKey,
                 'anthropic-version': '2023-06-01'
             },
-            body: JSON.stringify({ model, max_tokens: 8192, messages: [{ role: 'user', content: prompt }] })
+            body: JSON.stringify({ model, max_tokens: 8192, stream: true, messages: [{ role: 'user', content: prompt }] })
         });
         if (!res.ok) {
             const e = new Error(`${cfg.label} API ${res.status}: ${(await res.text()).slice(0, 300)}`);
             e.status = res.status;
             throw e;
         }
-        const data = await res.json();
-        const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
-        const tokens = (data.usage && ((data.usage.input_tokens || 0) + (data.usage.output_tokens || 0))) || 150;
-        return { text, tokens };
+        let text = '';
+        let inputTokens = 0, outputTokens = 0;
+        for await (const line of sseLines(res.body)) {
+            if (!line.startsWith('data:')) continue;
+            let evt;
+            try { evt = JSON.parse(line.slice(5).trim()); } catch { continue; }
+            if (evt.type === 'content_block_delta' && evt.delta && evt.delta.text) {
+                text += evt.delta.text; emit(evt.delta.text);
+            } else if (evt.type === 'message_start' && evt.message && evt.message.usage) {
+                inputTokens = evt.message.usage.input_tokens || inputTokens;
+            } else if (evt.type === 'message_delta' && evt.usage) {
+                outputTokens = evt.usage.output_tokens || outputTokens;
+            }
+        }
+        if (!inputTokens) inputTokens = approxTokens(prompt);
+        if (!outputTokens) outputTokens = approxTokens(text);
+        return { text, tokens: inputTokens + outputTokens, inputTokens, outputTokens };
     }
 
-    // OpenAI-compatible (OpenAI, DeepSeek)
+    // OpenAI-compatible (OpenAI, DeepSeek), streamed.
     const res = await fetch(`${cfg.base}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
         body: JSON.stringify({
             model,
             temperature: 0,
+            stream: true,
+            stream_options: { include_usage: true },
             messages: [{ role: 'user', content: prompt }]
         })
     });
@@ -437,11 +495,46 @@ async function callAI(provider, apiKey, modelId, prompt) {
         e.status = res.status;
         throw e;
     }
-    const data = await res.json();
-    const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
-    const tokens = (data.usage && data.usage.total_tokens) || 150;
-    return { text, tokens };
+    let text = '';
+    let inputTokens = 0, outputTokens = 0;
+    for await (const line of sseLines(res.body)) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') break;
+        let evt;
+        try { evt = JSON.parse(payload); } catch { continue; }
+        const delta = evt.choices && evt.choices[0] && evt.choices[0].delta && evt.choices[0].delta.content;
+        if (delta) { text += delta; emit(delta); }
+        if (evt.usage) {
+            inputTokens = evt.usage.prompt_tokens || inputTokens;
+            outputTokens = evt.usage.completion_tokens || outputTokens;
+        }
+    }
+    if (!inputTokens) inputTokens = approxTokens(prompt);
+    if (!outputTokens) outputTokens = approxTokens(text);
+    return { text, tokens: inputTokens + outputTokens, inputTokens, outputTokens };
 }
+
+// Minimal SSE line reader over a fetch body (Node 18 web stream).
+async function* sseLines(body) {
+    if (!body) return;
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    for await (const chunk of body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, idx).replace(/\r$/, '');
+            buffer = buffer.slice(idx + 1);
+            if (line) yield line;
+        }
+    }
+    if (buffer.trim()) yield buffer.trim();
+}
+// API: published list prices used by the UI's cost estimate.
+app.get('/api/ai/pricing', (req, res) => {
+    res.json({ success: true, unit: 'USD per 1M tokens', pricing: AI_PRICING, note: 'Estimates only; providers change list prices.' });
+});
 
 // API: provider catalog for the settings modal.
 app.get('/api/ai/providers', (req, res) => {
@@ -501,6 +594,10 @@ app.post('/api/analyze-stream', async (req, res) => {
 
         // Chunking the queue into larger groups of 150 to heavily preserve rate limits (15 RPM free tier)
         let tokensUsed = 0;
+        let tokensIn = 0;
+        let tokensOut = 0;
+        let costUsd = 0;
+        const modelUsed = modelId || AI_PROVIDERS[provider].models[0];
         const chunkSize = 150;
 
         for (let i = 0; i < queue.length; i += chunkSize) {
@@ -531,9 +628,14 @@ Return a raw JSON array of objects with the exact same fields as input, replacin
 
             while (!success && retries < 3) {
                 try {
-                    const aiResult = await callAI(provider, apiKey, modelId, prompt);
+                    const aiResult = await callAI(provider, apiKey, modelId, prompt, (delta) => {
+                        res.write(`data: ${JSON.stringify({ type: 'stream', chars: String(delta).length })}\n\n`);
+                    });
                     let responseText = String(aiResult.text || '').trim();
                     tokensUsed += (aiResult.tokens || 150);
+                    tokensIn += (aiResult.inputTokens || 0);
+                    tokensOut += (aiResult.outputTokens || 0);
+                    costUsd += estimateCostUsd(provider, modelUsed, aiResult.inputTokens || 0, aiResult.outputTokens || 0);
                     let jsonStr = responseText;
                     
                     // Fallback to strip markdown if present
@@ -566,7 +668,15 @@ Return a raw JSON array of objects with the exact same fields as input, replacin
             }
         }
 
-        res.write(`data: ${JSON.stringify({ type: 'done', finalTokens: tokensUsed })}\n\n`);
+        res.write(`data: ${JSON.stringify({
+            type: 'done',
+            finalTokens: tokensUsed,
+            tokensIn,
+            tokensOut,
+            estimatedCostUsd: Number(costUsd.toFixed(6)),
+            provider,
+            model: modelUsed
+        })}\n\n`);
         res.end();
     } catch (e) {
         res.write(`data: ${JSON.stringify({ type: 'error', message: 'Fatal API Error: ' + e.message })}\n\n`);
