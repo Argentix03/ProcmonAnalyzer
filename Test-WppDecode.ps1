@@ -28,18 +28,17 @@ try {
     $capture = Join-Path $PSScriptRoot 'skills\Capture-NativeTrace\scripts\CaptureNativeTrace.ps1'
     $decoder = Join-Path $PSScriptRoot 'skills\Decode-HidWpp\scripts\Decode-HidWppTrace.ps1'
 
-    Write-Host "[1] Capture" -ForegroundColor Cyan
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $capture -Start -IncludeHidWpp -OutputPath $etl -TraceName $traceName | Out-Null
+    Write-Host "[1] HidOnly capture + auto-decode" -ForegroundColor Cyan
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $capture -Start -HidOnly -OutputPath $etl -TraceName $traceName | Out-Null
     Start-Sleep -Seconds 3
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $capture -Stop -OutputPath $etl -TraceName $traceName | Out-Null
     Check ((Test-Path $etl) -and (Get-Item $etl).Length -gt 0) 'ETL captured'
+    Check ((Get-Item $etl).Length -lt 5MB) ('HidOnly ETL is small (' + [math]::Round((Get-Item $etl).Length/1MB,2) + ' MB)')
 
-    Write-Host "[2] Decode" -ForegroundColor Cyan
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $decoder -EtlPath $etl | Out-Null
-    Check ($LASTEXITCODE -eq 0) 'decoder exits 0'
+    Write-Host "[2] Auto-decode on -Stop" -ForegroundColor Cyan
     $decoded = Join-Path $root 'wpp.decoded.txt'
     $summary = Join-Path $root 'wpp.decode.json'
-    Check (Test-Path $decoded) 'decoded text written'
+    Check (Test-Path $decoded) 'decoded text written (auto-decode)'
     Check (Test-Path $summary) 'decode summary written'
     if (Test-Path $summary) {
         $s = Get-Content $summary -Raw | ConvertFrom-Json

@@ -7,13 +7,15 @@ generated from the driver PDBs.
 ## Usage
 
 ```powershell
-# 1. capture (either script, the switch adds the two WPP trace-control GUIDs)
-.\skills\Capture-NativeTrace\scripts\CaptureNativeTrace.ps1 -Start -IncludeHidWpp -OutputPath C:\cap\hid.etl
+# capture HID-only (small ETL) - -Stop decodes automatically
+.\skills\Capture-NativeTrace\scripts\CaptureNativeTrace.ps1 -Start -HidOnly -OutputPath C:\cap\hid.etl
 .\skills\Capture-NativeTrace\scripts\CaptureNativeTrace.ps1 -Stop  -OutputPath C:\cap\hid.etl
 
-# 2. decode
+# or decode an existing ETL
 .\skills\Decode-HidWpp\scripts\Decode-HidWppTrace.ps1 -EtlPath C:\cap\hid.etl
 ```
+
+The UI can also decode an uploaded ETL: Read Surfaces tab -> `Decode ETL` (POST `/api/wpp/decode`).
 
 Outputs next to the ETL:
 

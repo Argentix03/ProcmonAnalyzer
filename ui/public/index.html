@@ -81,16 +81,6 @@
                 <div id="enrichStatus" style="font-size:0.72rem; color:var(--text-muted); margin-top:6px;"></div>
             </div>
 
-            <!-- Misc Scans Zone (opt-in host-state context) -->
-            <div style="margin-bottom: 12px; padding: 0 10px;">
-                <select id="miscScanSelect" title="Opt-in host-state scans (context only)" style="width:100%; height:32px; background:#000; border:1px solid var(--border); color:var(--text-main); padding:0 8px; border-radius:6px; font-size:0.8rem; margin-bottom:6px;">
-                    <option>Loading scans...</option>
-                </select>
-                <button type="button" id="runMiscScanBtn" style="width: 100%; background: transparent; color: var(--text-main); border: 1px solid var(--border); padding: 8px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size:0.82rem;">
-                    Run Misc Scan
-                </button>
-                <div id="miscScanStatus" style="font-size:0.72rem; color:var(--text-muted); margin-top:6px;"></div>
-            </div>
 
             <!-- Download Script Zone -->
             <div style="margin-top: auto; margin-bottom: 12px; padding: 0 10px;">
@@ -269,6 +259,18 @@
                     <button id="rsReanalyzeBtn" style="background:var(--accent); color:#fff; border:none; padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Re-analyze project</button>
                     <span id="rsStatus" style="font-size:0.75rem; color:var(--text-muted);"></span>
                 </div>
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+                    <button id="runMiscScanBtn" style="background:transparent; color:var(--text-main); border:1px solid var(--border); padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Run Misc Scan</button>
+                    <select id="miscScanSelect" style="display:none; height:30px; background:#000; border:1px solid var(--border); color:var(--text-main); padding:0 8px; border-radius:4px; font-size:0.78rem;"></select>
+                    <button id="startMiscScanBtn" style="display:none; background:var(--accent); color:#fff; border:none; padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Start scan</button>
+                    <span id="miscScanStatus" style="font-size:0.75rem; color:var(--text-muted);"></span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+                    <input type="file" id="wppEtlInput" accept=".etl" style="font-size:0.78rem; color:var(--text-muted);">
+                    <button id="wppDecodeBtn" style="background:transparent; color:var(--text-main); border:1px solid var(--border); padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Decode ETL</button>
+                    <span id="wppStatus" style="font-size:0.75rem; color:var(--text-muted);"></span>
+                </div>
+                <pre id="wppPreview" style="display:none; max-height:220px; overflow:auto; background:#0f1115; border:1px solid var(--border); border-radius:6px; padding:8px; font-size:11px; margin:0 0 8px 0;"></pre>
                 <iframe id="readSurfacesFrame" src="about:blank" style="width:100%; height:calc(100vh - 250px); border:1px solid var(--border); border-radius:8px; background:#0f1115;"></iframe>
             </div>
             <div class="list-panel" id="analyticsPanel">
@@ -672,6 +674,7 @@
                     <li>Stop the trace: <code style="background:rgba(255,255,255,0.1); padding:2px 4px; border-radius:3px;">.\NativeTrace.ps1 -Stop</code></li>
                     <li>Upload the generated <code style="background:rgba(255,255,255,0.1); padding:2px 4px; border-radius:3px;">NativeWritablePaths.csv</code> file (located in the same directory as the script) into the UI below!</li>
                 </ol>
+                <p style="font-size:0.82rem; color:var(--text-muted); margin-top:10px;">HID WPP research: add <code>-HidOnly</code> to record only hidclass/hidusb (small ETL; <code>-Stop</code> decodes automatically), or upload an <code>.etl</code> in the Read Surfaces tab and press <strong>Decode ETL</strong>.</p>
             </div>
 
             <a href="NativeTrace.ps1" download style="text-decoration: none; display: block; margin-top: 25px;">
@@ -776,6 +779,7 @@
                     <li>Stop the trace: <code style="background:rgba(255,255,255,0.1); padding:2px 4px; border-radius:3px;">.\NativeTrace.ps1 -Stop</code>.</li>
                     <li>Drag and drop the generated <code style="background:rgba(255,255,255,0.1); padding:2px 4px; border-radius:3px;">NativeWritablePaths.csv</code> file into the UI.</li>
                 </ol>
+                <p style="font-size:0.82rem; color:var(--text-muted); margin-top:10px;">HID WPP research: add <code>-HidOnly</code> to record only hidclass/hidusb (small ETL; <code>-Stop</code> decodes automatically), or upload an <code>.etl</code> in the Read Surfaces tab and press <strong>Decode ETL</strong>.</p>
             </div>
 
             <div class="detail-group highlight-box" style="border-left-color: #f59f00;">
@@ -793,6 +797,7 @@
                     <li>Ensure <strong>All Events</strong> is selected, and set the output format to <strong>CSV</strong>.</li>
                     <li>Drag and drop the saved CSV file directly into the UI.</li>
                 </ol>
+                <p style="font-size:0.82rem; color:var(--text-muted); margin-top:10px;">HID WPP research: add <code>-HidOnly</code> to record only hidclass/hidusb (small ETL; <code>-Stop</code> decodes automatically), or upload an <code>.etl</code> in the Read Surfaces tab and press <strong>Decode ETL</strong>.</p>
             </div>
         </div>
     </div>

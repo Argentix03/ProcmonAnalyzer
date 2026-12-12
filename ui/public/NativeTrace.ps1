@@ -8,7 +8,9 @@ param(
     [int]$MaxEvents = 0,
     # Also record HID class/miniport WPP events (hidclass/hidusb). Captured by GUID;
     # tracerpt cannot decode WPP without TMFs - decode later with tracefmt + tracepdb.
-    [switch]$IncludeHidWpp
+    [switch]$IncludeHidWpp,
+    # Record ONLY the HID class/miniport WPP providers (small ETL).
+    [switch]$HidOnly
 )
 
 if (-not $Start -and -not $Stop) {
@@ -168,6 +170,7 @@ if ($Start) {
     # Resolve provider names to GUIDs and skip providers this build does not expose.
     $manifestLines = New-Object System.Collections.Generic.List[string]
     $skipped = New-Object System.Collections.Generic.List[string]
+    if (-not $HidOnly) {
     foreach ($prov in $Providers) {
         $parts = $prov -split '\s+', 3
         $name = $parts[0]
@@ -177,14 +180,16 @@ if ($Start) {
         if ($LASTEXITCODE -ne 0 -or $q -notmatch '(\{[0-9A-Fa-f-]{36}\})') { [void]$skipped.Add($name); continue }
         $manifestLines.Add("$($matches[1]) $flags $level")
     }
-    if ($manifestLines.Count -eq 0) { Write-Host "[!] ERROR: no configured ETW providers exist on this build." -ForegroundColor Red; exit 1 }
-    if ($IncludeHidWpp) {
+    }
+    if ($manifestLines.Count -eq 0 -and -not ($HidOnly -or $IncludeHidWpp)) { Write-Host "[!] ERROR: no configured ETW providers exist on this build." -ForegroundColor Red; exit 1 }
+    if ($HidOnly -or $IncludeHidWpp) {
         # WPP trace-control GUIDs (hidclass, hidusb). They are not manifest providers, so they
         # bypass logman query and are added raw. tracerpt will show them as unknown; decode the
         # ETL afterwards with tracefmt + TMFs generated from the hidclass/hidusb PDBs.
         $manifestLines.Add('{47c779cd-4efd-49d7-9b10-9f16e5c25d06} 0x7FFFFFFF 0xFF')
         $manifestLines.Add('{896f2806-9d0e-4d5f-aa25-7acdbf4eaf2c} 0x7FFFFFFF 0xFF')
-        Write-Host "[+] HID WPP providers enabled (decode with tracefmt; see ROADMAP 5.1)." -ForegroundColor Gray
+        if ($HidOnly) { Write-Host "[+] HID-only capture: WPP providers only (small ETL)." -ForegroundColor Gray }
+        else { Write-Host "[+] HID WPP providers enabled (decode with tracefmt; see ROADMAP 5.1)." -ForegroundColor Gray }
     }
     $manifestLines | Out-File $ManifestPath -Encoding ascii
 
@@ -195,6 +200,7 @@ if ($Start) {
         exit 1
     }
 
+    if ($HidOnly -or $IncludeHidWpp) { Set-Content -LiteralPath "$EtlPath.wpp" -Value 'wpp' -Encoding ascii -Force }
     Write-Host "[+] ETW Trace '$TraceName' is actively running." -ForegroundColor Green
 
     try {
@@ -221,6 +227,10 @@ if ($Stop) {
         exit 1
     }
     Write-Host ("[+] ETL written: {0} ({1:N2} MB)" -f $EtlPath, ((Get-Item $EtlPath).Length / 1MB)) -ForegroundColor Green
+    if ($HidOnly -or $IncludeHidWpp -or (Test-Path -LiteralPath "$EtlPath.wpp")) {
+        Write-Host "    Decode this WPP trace with: skills\Decode-HidWpp\scripts\Decode-HidWppTrace.ps1 -EtlPath `"$EtlPath`"" -ForegroundColor Cyan
+        Remove-Item -LiteralPath "$EtlPath.wpp" -Force -ErrorAction SilentlyContinue
+    }
     Write-Host "[+] ETW Matrix Socket Closed safely." -ForegroundColor Green
 
     $DriveMap = @{}

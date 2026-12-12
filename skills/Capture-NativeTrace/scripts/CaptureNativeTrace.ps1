@@ -6,7 +6,11 @@ param(
     [string]$OutputPath = (Join-Path $env:TEMP 'RawTrace.etl'),
     # Also record HID class/miniport WPP events (hidclass/hidusb). Captured by GUID;
     # tracerpt cannot decode WPP without TMFs - decode later with tracefmt + tracepdb.
-    [switch]$IncludeHidWpp
+    [switch]$IncludeHidWpp,
+    # Record ONLY the HID class/miniport WPP providers (small ETL; implies the WPP set).
+    [switch]$HidOnly,
+    # Skip the automatic decode on -Stop.
+    [switch]$NoDecode
 )
 
 if (-not $Start -and -not $Stop) {
@@ -146,6 +150,7 @@ if ($Start) {
     # manifest is written with resolved GUIDs and exactly one -pf is passed.
     $manifestLines = New-Object System.Collections.Generic.List[string]
     $skipped = New-Object System.Collections.Generic.List[string]
+    if (-not $HidOnly) {
     foreach ($prov in $Providers) {
         $parts = $prov -split '\s+', 3
         $name = $parts[0]
@@ -158,14 +163,16 @@ if ($Start) {
         }
         $manifestLines.Add("$($matches[1]) $flags $level")
     }
-    if ($manifestLines.Count -eq 0) {
+    }
+    if ($manifestLines.Count -eq 0 -and -not ($HidOnly -or $IncludeHidWpp)) {
         Write-Host "[!] ERROR: none of the configured ETW providers exist on this build. No trace will be captured." -ForegroundColor Red
         exit 1
     }
-    if ($IncludeHidWpp) {
+    if ($HidOnly -or $IncludeHidWpp) {
         $manifestLines.Add('{47c779cd-4efd-49d7-9b10-9f16e5c25d06} 0x7FFFFFFF 0xFF')  # hidclass
         $manifestLines.Add('{896f2806-9d0e-4d5f-aa25-7acdbf4eaf2c} 0x7FFFFFFF 0xFF')  # hidusb
-        Write-Host "[+] HID WPP providers enabled (decode with tracefmt; see ROADMAP 5.1)." -ForegroundColor Gray
+        if ($HidOnly) { Write-Host "[+] HID-only capture: WPP providers only (small ETL)." -ForegroundColor Gray }
+        else { Write-Host "[+] HID WPP providers enabled (decode with tracefmt; see ROADMAP 5.1)." -ForegroundColor Gray }
     }
     $manifestLines | Out-File $ManifestPath -Encoding ascii
 
@@ -182,6 +189,10 @@ if ($Start) {
         exit 1
     }
 
+    if ($HidOnly -or $IncludeHidWpp) {
+        # Remember that this ETL carries WPP so -Stop can auto-decode it.
+        Set-Content -LiteralPath "$OutputPath.wpp" -Value 'wpp' -Encoding ascii -Force
+    }
     Write-Host "[+] ETW Trace '$TraceName' is actively running and locked securely to OS." -ForegroundColor Green
 
     try {
@@ -211,6 +222,20 @@ if ($Stop) {
         exit 1
     }
     Write-Host ("[+] ETL written: {0} ({1:N2} MB)" -f $OutputPath, ((Get-Item $OutputPath).Length / 1MB)) -ForegroundColor Green
+
+    $wppMarker = "$OutputPath.wpp"
+    if (($HidOnly -or $IncludeHidWpp -or (Test-Path -LiteralPath $wppMarker)) -and -not $NoDecode) {
+        $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+        $decoder = Join-Path $repoRoot 'skills\Decode-HidWpp\scripts\Decode-HidWppTrace.ps1'
+        if (Test-Path $decoder) {
+            Write-Host "[+] Decoding WPP trace..." -ForegroundColor Cyan
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $decoder -EtlPath $OutputPath
+            if ($LASTEXITCODE -ne 0) { Write-Host "[!] Decode failed; ETL is still available." -ForegroundColor Yellow }
+            Remove-Item -LiteralPath $wppMarker -Force -ErrorAction SilentlyContinue
+        } else {
+            Write-Host "    Decoder not found at $decoder - decode manually with Decode-HidWppTrace.ps1." -ForegroundColor Yellow
+        }
+    }
 
     Write-Host "[+] Generating Hybrid Real-Time Process Snapshot..." -ForegroundColor Yellow
     $Snapshot = @{}

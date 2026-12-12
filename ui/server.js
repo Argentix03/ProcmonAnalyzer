@@ -573,6 +573,54 @@ app.post('/api/misc-scans/run', (req, res) => {
         res.status(500).json({ success: false, error: e.message });
     }
 });
+const WPP_DECODER_SCRIPT = path.join(ROOT_DIR, 'skills', 'Decode-HidWpp', 'scripts', 'Decode-HidWppTrace.ps1');
+
+// API: decode an uploaded HID WPP ETL (captured with -IncludeHidWpp / -HidOnly).
+app.post('/api/wpp/decode', upload.single('etlFile'), (req, res) => {
+    try {
+        if (!req.file) return res.status(400).json({ success: false, error: 'No ETL uploaded' });
+        let etlPath = req.file.path;
+        if (!/\.etl$/i.test(etlPath)) { const renamed = etlPath + '.etl'; fs.renameSync(etlPath, renamed); etlPath = renamed; }
+        const outDir = path.join(ROOT_DIR, 'projects', '_wpp_decode', Date.now().toString());
+        fs.mkdirSync(outDir, { recursive: true });
+        const outTxt = path.join(outDir, 'decoded.txt');
+        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', WPP_DECODER_SCRIPT,
+            '-EtlPath', etlPath, '-OutputPath', outTxt, '-WorkDir', path.join(outDir, 'work')];
+        execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 1800000, windowsHide: true });
+
+        const summaryPath = path.join(path.dirname(etlPath), path.basename(etlPath, '.etl') + '.decode.json');
+        const summary = fs.existsSync(summaryPath)
+            ? JSON.parse(fs.readFileSync(summaryPath, 'utf8').replace(/^\uFEFF/, ''))
+            : null;
+
+        // Preview: first 120 hidclass/hidusb lines, streamed so a huge decode does not load fully.
+        const preview = [];
+        if (fs.existsSync(outTxt)) {
+            const fd = fs.openSync(outTxt, 'r');
+            try {
+                const total = fs.fstatSync(fd).size;
+                const buf = Buffer.alloc(1 << 20);
+                let pos = 0, carry = '';
+                const rx = /\[(hidclass|hidusb)\]/;
+                while (preview.length < 120 && pos < total) {
+                    const n = fs.readSync(fd, buf, 0, buf.length, pos);
+                    if (n <= 0) break;
+                    pos += n;
+                    const chunk = carry + buf.toString('utf8', 0, n);
+                    const lines = chunk.split('\n');
+                    carry = lines.pop();
+                    for (const line of lines) {
+                        if (rx.test(line)) { preview.push(line.trim()); if (preview.length >= 120) break; }
+                    }
+                }
+            } finally { fs.closeSync(fd); }
+        }
+
+        res.json({ success: true, summary, preview, decodedPath: outTxt });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
 // API: published list prices used by the UI's cost estimate.
 app.get('/api/ai/pricing', (req, res) => {
     res.json({ success: true, unit: 'USD per 1M tokens', pricing: AI_PRICING, note: 'Estimates only; providers change list prices.' });

@@ -97,10 +97,12 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
-    // ── Misc scans (opt-in host-state context) ───────────────────────────
+    // ── Misc scans (opt-in host-state context) - inside the Read Surfaces tab ──
     const miscScanSelect = document.getElementById('miscScanSelect');
     const runMiscScanBtn = document.getElementById('runMiscScanBtn');
+    const startMiscScanBtn = document.getElementById('startMiscScanBtn');
     const miscScanStatus = document.getElementById('miscScanStatus');
+
     if (miscScanSelect) {
         fetch('/api/misc-scans').then(r => r.json()).then(d => {
             if (!d.success) return;
@@ -108,18 +110,27 @@ document.addEventListener('DOMContentLoaded', () => {
             d.scans.forEach(s => {
                 const opt = document.createElement('option');
                 opt.value = s.id;
-                opt.textContent = s.title + '  [' + s.requiredPrivilege + ']';
+                opt.textContent = s.title + ' [' + s.requiredPrivilege + ']';
                 miscScanSelect.appendChild(opt);
             });
-        }).catch(() => {
-            miscScanSelect.innerHTML = '<option>Failed to load scans</option>';
+        }).catch(() => { miscScanSelect.innerHTML = '<option>Failed to load scans</option>'; });
+    }
+
+    if (runMiscScanBtn) {
+        runMiscScanBtn.addEventListener('click', () => {
+            if (!miscScanSelect || !startMiscScanBtn) return;
+            const showing = miscScanSelect.style.display !== 'none';
+            miscScanSelect.style.display = showing ? 'none' : 'inline-block';
+            startMiscScanBtn.style.display = showing ? 'none' : 'inline-block';
+            if (!showing) miscScanSelect.focus();
         });
     }
-    if (runMiscScanBtn) {
-        runMiscScanBtn.addEventListener('click', async () => {
+
+    if (startMiscScanBtn) {
+        startMiscScanBtn.addEventListener('click', async () => {
             const id = miscScanSelect ? miscScanSelect.value : '';
             const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
-            runMiscScanBtn.disabled = true;
+            startMiscScanBtn.disabled = true;
             if (miscScanStatus) miscScanStatus.textContent = 'Running ' + id + '...';
             try {
                 const res = await fetch('/api/misc-scans/run', {
@@ -127,16 +138,49 @@ document.addEventListener('DOMContentLoaded', () => {
                     body: JSON.stringify({ id: id, project: proj })
                 });
                 const d = await res.json();
-                if (d.success && d.meta) {
-                    miscScanStatus.textContent = 'Done: ' + id + ' (' + d.meta.durationSec + 's, exit ' + d.meta.exitCode + ')';
-                } else if (d.success) {
-                    miscScanStatus.textContent = 'Done: ' + id;
+                if (d.success) {
+                    if (miscScanStatus) miscScanStatus.textContent = 'Done: ' + id + (d.meta ? ' (' + d.meta.durationSec + 's, exit ' + d.meta.exitCode + ')' : '');
                 } else {
-                    miscScanStatus.textContent = 'Failed: ' + (d.error || id);
+                    if (miscScanStatus) miscScanStatus.textContent = 'Failed: ' + (d.error || id);
                 }
             } catch (e) {
                 if (miscScanStatus) miscScanStatus.textContent = 'Failed: ' + e.message;
-            } finally { runMiscScanBtn.disabled = false; }
+            } finally { startMiscScanBtn.disabled = false; }
+        });
+    }
+
+    // ── HID WPP ETL decode ─────────────────────────────────────────────────
+    const wppEtlInput = document.getElementById('wppEtlInput');
+    const wppDecodeBtn = document.getElementById('wppDecodeBtn');
+    const wppStatus = document.getElementById('wppStatus');
+    const wppPreview = document.getElementById('wppPreview');
+
+    if (wppDecodeBtn) {
+        wppDecodeBtn.addEventListener('click', async () => {
+            if (!wppEtlInput || !wppEtlInput.files.length) {
+                if (wppStatus) wppStatus.textContent = 'Choose an .etl first.';
+                return;
+            }
+            const fd = new FormData();
+            fd.append('etlFile', wppEtlInput.files[0]);
+            wppDecodeBtn.disabled = true;
+            if (wppStatus) wppStatus.textContent = 'Decoding (symbols may need downloading)...';
+            try {
+                const res = await fetch('/api/wpp/decode', { method: 'POST', body: fd });
+                const d = await res.json();
+                if (d.success) {
+                    const s = d.summary || {};
+                    if (wppStatus) wppStatus.textContent = 'Decoded: ' + (s.tmfCount || '?') + ' TMF(s); ' + ((d.preview || []).length) + ' preview line(s).';
+                    if (wppPreview) {
+                        wppPreview.style.display = 'block';
+                        wppPreview.textContent = (d.preview || []).join('\n') || '(no hidclass/hidusb lines in the preview window)';
+                    }
+                } else {
+                    if (wppStatus) wppStatus.textContent = 'Failed: ' + (d.error || 'decode failed');
+                }
+            } catch (e) {
+                if (wppStatus) wppStatus.textContent = 'Failed: ' + e.message;
+            } finally { wppDecodeBtn.disabled = false; }
         });
     }
     if (closeScriptModal) {

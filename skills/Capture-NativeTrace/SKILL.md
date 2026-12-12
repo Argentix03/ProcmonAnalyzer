@@ -21,3 +21,18 @@ Run from an elevated (Administrator) PowerShell prompt:
 ```
 
 After stopping the capture, invoke `Parse-NativeTrace` (`scripts/ParseEtwTrace.ps1`) to convert the `.etl` and snapshot into a Procmon-compatible CSV for `Parse-ProcmonWriteables`.
+
+## HID WPP capture
+
+`-IncludeHidWpp` adds the hidclass/hidusb WPP providers to the normal trace. `-HidOnly` records **only** those two providers (small ETL) for `Decode-HidWpp`:
+
+```powershell
+# HID-only: tiny ETL, auto-decoded on -Stop
+.\scripts\CaptureNativeTrace.ps1 -Start -HidOnly -OutputPath "C:\Temp\Hid.etl"
+.\scripts\CaptureNativeTrace.ps1 -Stop  -OutputPath "C:\Temp\Hid.etl"   # runs Decode-HidWppTrace.ps1
+
+# or include WPP alongside the normal providers
+.\scripts\CaptureNativeTrace.ps1 -Start -IncludeHidWpp -OutputPath "C:\Temp\RawTrace.etl"
+```
+
+`-NoDecode` suppresses the automatic decode. The WPP trace is device-state context (open/read counters, collection identity), not a substitution for the normal trace.

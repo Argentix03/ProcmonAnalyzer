@@ -59,7 +59,9 @@ What the UI does on your behalf:
 
 ## Capturing a trace
 
-`NativeTrace.ps1` (download from the UI) is capture-only: it records ETW file/registry/process/security/RPC/COM/WMI events and writes `NativeWritablePaths.csv`. It does **not** run enrichments - those run when you upload the CSV. Add `-IncludeHidWpp` to also record hidclass/hidusb WPP events; decode them end to end with `skills/Decode-HidWpp/scripts/Decode-HidWppTrace.ps1 -EtlPath <etl>` (symbol server -> tracepdb -> tracefmt).
+`NativeTrace.ps1` (download from the UI) is capture-only: it records ETW file/registry/process/security/RPC/COM/WMI events and writes `NativeWritablePaths.csv`. It does **not** run enrichments - those run when you upload the CSV.
+
+For HID WPP research use `-HidOnly` (only hidclass/hidusb, small ETL; `-Stop` auto-decodes) or `-IncludeHidWpp` alongside the normal providers. Decode any WPP ETL with `skills/Decode-HidWpp/scripts/Decode-HidWppTrace.ps1 -EtlPath <etl>` (symbol server -> tracepdb -> tracefmt), or upload it in the UI's Read Surfaces tab (`Decode ETL`).
 
 ## Tests
 
