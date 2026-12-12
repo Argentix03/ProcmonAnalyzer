@@ -111,6 +111,9 @@ namespace ProcmonPhase4Driver {
             public bool FileCallbacksActive;
             public uint FileCallbackStatus;
             public uint FilterDeviceCount;
+            public uint FilterDriverStatus;
+            public uint FilterDevicesFound;
+            public uint FilterAttachFailures;
             public int OpenError;
             public int IoctlError;
         }
@@ -120,7 +123,7 @@ namespace ProcmonPhase4Driver {
             IntPtr h = OpenDriverDevice();
             if (h == IntPtr.Zero) { res.OpenError = LastOpenError; return res; }
             try {
-                byte[] outBuf = new byte[28];
+                byte[] outBuf = new byte[40];
                 int ret = 0;
                 if (DeviceIoControl(h, IOCTL_PROCMONSEC_PING, null, 0, outBuf, outBuf.Length, out ret, IntPtr.Zero) && ret >= 16) {
                     res.Connected            = true;
@@ -132,6 +135,9 @@ namespace ProcmonPhase4Driver {
                         res.FileCallbacksActive = BitConverter.ToUInt32(outBuf, 16) != 0;
                         res.FileCallbackStatus  = BitConverter.ToUInt32(outBuf, 20);
                         res.FilterDeviceCount   = BitConverter.ToUInt32(outBuf, 24);
+                        res.FilterDriverStatus  = BitConverter.ToUInt32(outBuf, 28);
+                        res.FilterDevicesFound  = BitConverter.ToUInt32(outBuf, 32);
+                        res.FilterAttachFailures = BitConverter.ToUInt32(outBuf, 36);
                     }
                 } else {
                     res.IoctlError = Marshal.GetLastWin32Error();

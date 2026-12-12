@@ -48,6 +48,9 @@ static ULONG          g_DevCount    = 0;
 static PDRIVER_OBJECT g_DriverObjectRef = NULL;
 static PDEVICE_OBJECT g_Filters[PROCMONSEC_MAX_FILTERS];
 static ULONG          g_FilterCount = 0;
+static ULONG          g_FilterDriverStatus = 0;
+static ULONG          g_FilterDevicesFound = 0;
+static ULONG          g_FilterAttachFailures = 0;
 
 typedef struct _PROCMONSEC_FILTER_EXT {
     PDEVICE_OBJECT LowerDevice;
@@ -127,9 +130,11 @@ static NTSTATUS ProcmonSecAttachHidFilters(VOID)
     RtlInitUnicodeString(&drvName, L"\\Driver\\HidClass");
     st = ObReferenceObjectByName(&drvName, OBJ_CASE_INSENSITIVE, NULL, 0,
                                  IoDriverObjectType, KernelMode, NULL, (PVOID*)&hidDrv);
+    g_FilterDriverStatus = (ULONG)st;
     if (!NT_SUCCESS(st) || hidDrv == NULL) return st;
 
     st = IoEnumerateDeviceObjectList(hidDrv, NULL, 0, &needed);
+    g_FilterDevicesFound = needed / sizeof(PDEVICE_OBJECT);
     if (st == STATUS_BUFFER_TOO_SMALL && needed > 0) {
         list = (PDEVICE_OBJECT*)ExAllocatePoolWithTag(NonPagedPool, needed, PROCMONSEC_POOL_TAG);
         if (list != NULL) {
@@ -668,6 +673,9 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             pPing->FileCallbacksActive  = (g_FileObRegHandle != NULL) ? 1 : 0;
             pPing->FileCallbackStatus   = (ULONG)g_FileCallbackStatus;
             pPing->FilterDeviceCount    = g_FilterCount;
+            pPing->FilterDriverStatus   = g_FilterDriverStatus;
+            pPing->FilterDevicesFound   = g_FilterDevicesFound;
+            pPing->FilterAttachFailures = g_FilterAttachFailures;
             bytesReturned = sizeof(PROCMONSEC_PING_RESPONSE);
             status = STATUS_SUCCESS;
             break;

@@ -31,6 +31,9 @@ typedef struct _PROCMONSEC_PING_RESPONSE {
     ULONG FileCallbacksActive;   // Module 5: IoFileObjectType registration succeeded
     ULONG FileCallbackStatus;    // Module 5: NTSTATUS from ObRegisterCallbacks
     ULONG FilterDeviceCount;     // Module 5 fallback: HID filter devices attached
+    ULONG FilterDriverStatus;    // NTSTATUS from ObReferenceObjectByName(\Driver\HidClass)
+    ULONG FilterDevicesFound;    // HidClass device objects enumerated
+    ULONG FilterAttachFailures;  // attach attempts that failed
 } PROCMONSEC_PING_RESPONSE, *PPROCMONSEC_PING_RESPONSE;
 
 typedef struct _PROCMONSEC_SD_REQUEST {

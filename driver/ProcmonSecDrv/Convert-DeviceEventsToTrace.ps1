@@ -41,11 +41,14 @@ if (-not (Test-Path $client)) { throw "Client script not found: $client" }
 
 $ping = Test-ProcmonSecDrvConnection
 if (-not $ping.Connected) { throw "Driver not reachable (\.\ProcmonSecDrv). Load ProcmonSecDrv.sys first." }
-if (-not $ping.FileCallbacksActive) {
-    Write-Host ("[!] Module 5 file-object callbacks are NOT active (status 0x{0:X8})." -f $ping.FileCallbackStatus) -ForegroundColor Red
-    Write-Host "    STATUS_INVALID_PARAMETER (0xC000000D) means IoFileObjectType is rejected on this build;" -ForegroundColor Yellow
-    Write-Host "    fall back to the HID device-stack filter (ROADMAP 8.2, Module 5 fallback)." -ForegroundColor Yellow
+if (-not $ping.FileCallbacksActive -and $ping.FilterDeviceCount -le 0) {
+    Write-Host ("[!] Module 5 telemetry inactive: ObRegisterCallbacks status 0x{0:X8}; HID filters attached {1}." -f $ping.FileCallbackStatus, $ping.FilterDeviceCount) -ForegroundColor Red
+    Write-Host ("    driver lookup \Driver\HidClass: 0x{0:X8}; device objects found: {1}; attach failures: {2}" -f $ping.FilterDriverStatus, $ping.FilterDevicesFound, $ping.FilterAttachFailures) -ForegroundColor Yellow
+    Write-Host "    If 'device objects found' is 0, this guest exposes no HidClass devices (Get-PnpDevice -Class HIDClass)." -ForegroundColor Yellow
     exit 2
+}
+if ($ping.FilterDeviceCount -gt 0) {
+    Write-Host ("[*] Module 5 via HID filters: {0} device(s) attached (IoFileObjectType rejected, status 0x{1:X8})." -f $ping.FilterDeviceCount, $ping.FileCallbackStatus) -ForegroundColor Cyan
 }
 
 Write-Host ("[*] Draining device-handle events for {0}s (Module 5 active)..." -f $Seconds) -ForegroundColor Cyan
