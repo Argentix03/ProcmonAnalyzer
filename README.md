@@ -61,7 +61,9 @@ What the UI does on your behalf:
 
 `NativeTrace.ps1` (download from the UI) is capture-only: it records ETW file/registry/process/security/RPC/COM/WMI events and writes `NativeWritablePaths.csv`. It does **not** run enrichments - those run when you upload the CSV.
 
-For HID WPP research use `-HidOnly` (only hidclass/hidusb, small ETL; `-Stop` auto-decodes) or `-IncludeHidWpp` alongside the normal providers. Decode any WPP ETL with `skills/Decode-HidWpp/scripts/Decode-HidWppTrace.ps1 -EtlPath <etl>` (symbol server -> tracepdb -> tracefmt), or upload it in the UI's Read Surfaces tab (`Decode ETL`).
+For HID WPP research use `-HidOnly` (only hidclass/hidusb, small ETL; `-Stop` auto-decodes) or `-IncludeHidWpp` alongside the normal providers. Decode any WPP ETL with `skills/Decode-HidWpp/scripts/Decode-HidWppTrace.ps1 -EtlPath <etl>` (symbol server -> tracepdb -> tracefmt), or upload it in the UI's Read Surfaces tab (`Decode ETL`), which streams each step ("Downloading public symbols…", "Generating TMFs…").
+
+The device-handle audit and read-surface enrichment run **automatically** before the analyzer when a trace is uploaded; WPP is separate device-state context, not part of the lead pipeline.
 
 ## Tests
 

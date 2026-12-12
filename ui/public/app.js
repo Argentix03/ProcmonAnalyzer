@@ -164,19 +164,43 @@ document.addEventListener('DOMContentLoaded', () => {
             const fd = new FormData();
             fd.append('etlFile', wppEtlInput.files[0]);
             wppDecodeBtn.disabled = true;
-            if (wppStatus) wppStatus.textContent = 'Decoding (symbols may need downloading)...';
+            if (wppStatus) wppStatus.textContent = 'Uploading ETL...';
             try {
                 const res = await fetch('/api/wpp/decode', { method: 'POST', body: fd });
-                const d = await res.json();
-                if (d.success) {
-                    const s = d.summary || {};
-                    if (wppStatus) wppStatus.textContent = 'Decoded: ' + (s.tmfCount || '?') + ' TMF(s); ' + ((d.preview || []).length) + ' preview line(s).';
-                    if (wppPreview) {
-                        wppPreview.style.display = 'block';
-                        wppPreview.textContent = (d.preview || []).join('\n') || '(no hidclass/hidusb lines in the preview window)';
+                if (!res.ok || !res.body) {
+                    const d = await res.json().catch(() => ({}));
+                    if (wppStatus) wppStatus.textContent = 'Failed: ' + (d.error || ('HTTP ' + res.status));
+                    return;
+                }
+                const reader = res.body.getReader();
+                const textDecoder = new TextDecoder('utf-8');
+                let buffer = '';
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += textDecoder.decode(value, { stream: true });
+                    let idx;
+                    while ((idx = buffer.indexOf('\n')) >= 0) {
+                        const line = buffer.slice(0, idx).trim();
+                        buffer = buffer.slice(idx + 1);
+                        if (!line) continue;
+                        let msg;
+                        try { msg = JSON.parse(line); } catch { continue; }
+                        if (msg.status) {
+                            if (wppStatus) wppStatus.textContent = msg.status;
+                        } else if (msg.done) {
+                            if (msg.success) {
+                                const s = msg.summary || {};
+                                if (wppStatus) wppStatus.textContent = 'Decoded: ' + (s.tmfCount || '?') + ' TMF(s), ' + ((msg.preview || []).length) + ' preview line(s).';
+                                if (wppPreview) {
+                                    wppPreview.style.display = 'block';
+                                    wppPreview.textContent = (msg.preview || []).join('\n') || '(no hidclass/hidusb lines in the preview window)';
+                                }
+                            } else {
+                                if (wppStatus) wppStatus.textContent = 'Failed: ' + (msg.error || 'decode failed');
+                            }
+                        }
                     }
-                } else {
-                    if (wppStatus) wppStatus.textContent = 'Failed: ' + (d.error || 'decode failed');
                 }
             } catch (e) {
                 if (wppStatus) wppStatus.textContent = 'Failed: ' + e.message;

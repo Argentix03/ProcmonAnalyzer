@@ -80,6 +80,7 @@ function Find-WdkTool([string]$Name) {
     return $null
 }
 
+Write-Host "[*] Checking WDK toolchain (tracepdb/tracefmt)..." -ForegroundColor Gray
 $tracepdb = Find-WdkTool 'tracepdb.exe'
 $tracefmt = Find-WdkTool 'tracefmt.exe'
 if (-not $tracepdb -or -not $tracefmt) {
@@ -144,6 +145,7 @@ public static class WppPdbSig {
 '@
 try { Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop } catch { }
 
+Write-Host "[*] Resolving PDB signatures from $($Binaries.Count) binary(ies)..." -ForegroundColor Cyan
 $resolved = New-Object System.Collections.Generic.List[object]
 foreach ($bin in $Binaries) {
     if (-not (Test-Path -LiteralPath $bin)) { Write-Host "[!] Binary missing: $bin" -ForegroundColor Yellow; continue }
@@ -154,7 +156,7 @@ foreach ($bin in $Binaries) {
     $url = ($SymbolServer.TrimEnd('/')) + "/$pdbName/$id/$pdbName"
     $pdbPath = Join-Path $symbolDir $pdbName
     if (-not (Test-Path $pdbPath) -or (Get-Item $pdbPath).Length -eq 0) {
-        Write-Host "[*] Downloading $pdbName ($id)..." -ForegroundColor Cyan
+        Write-Host "[*] Downloading public symbols: $pdbName ($id)..." -ForegroundColor Cyan
         try {
             Invoke-WebRequest -Uri $url -OutFile $pdbPath -UseBasicParsing -TimeoutSec 120
         } catch {

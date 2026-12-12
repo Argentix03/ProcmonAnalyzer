@@ -577,36 +577,63 @@ const WPP_DECODER_SCRIPT = path.join(ROOT_DIR, 'skills', 'Decode-HidWpp', 'scrip
 
 // API: decode an uploaded HID WPP ETL (captured with -IncludeHidWpp / -HidOnly).
 app.post('/api/wpp/decode', upload.single('etlFile'), (req, res) => {
-    try {
-        if (!req.file) return res.status(400).json({ success: false, error: 'No ETL uploaded' });
-        let etlPath = req.file.path;
-        if (!/\.etl$/i.test(etlPath)) { const renamed = etlPath + '.etl'; fs.renameSync(etlPath, renamed); etlPath = renamed; }
-        const outDir = path.join(ROOT_DIR, 'projects', '_wpp_decode', Date.now().toString());
-        fs.mkdirSync(outDir, { recursive: true });
-        const outTxt = path.join(outDir, 'decoded.txt');
-        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', WPP_DECODER_SCRIPT,
-            '-EtlPath', etlPath, '-OutputPath', outTxt, '-WorkDir', path.join(outDir, 'work')];
-        execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 1800000, windowsHide: true });
+    if (!req.file) return res.status(400).json({ success: false, error: 'No ETL uploaded' });
 
+    let etlPath = req.file.path;
+    try {
+        if (!/\.etl$/i.test(etlPath)) { const renamed = etlPath + '.etl'; fs.renameSync(etlPath, renamed); etlPath = renamed; }
+    } catch (e) {
+        return res.status(500).json({ success: false, error: e.message });
+    }
+
+    // Stream step lines back to the browser while the decoder runs.
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders();
+
+    const outDir = path.join(ROOT_DIR, 'projects', '_wpp_decode', Date.now().toString());
+    fs.mkdirSync(outDir, { recursive: true });
+    const outTxt = path.join(outDir, 'decoded.txt');
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', WPP_DECODER_SCRIPT,
+        '-EtlPath', etlPath, '-OutputPath', outTxt, '-WorkDir', path.join(ROOT_DIR, 'projects', '_wpp_decode', '_work')];
+
+    res.write(JSON.stringify({ status: 'Starting decoder...' }) + '\n');
+    const child = spawn('powershell.exe', args, { cwd: ROOT_DIR });
+    let buf = '';
+    child.stdout.on('data', (data) => {
+        buf += data.toString();
+        const lines = buf.split('\n');
+        buf = lines.pop();
+        for (const line of lines) {
+            const t = line.trim();
+            if (/^\[[*+!]\]/.test(t)) {
+                res.write(JSON.stringify({ status: t.replace(/^\[[*+!]\]\s*/, '') }) + '\n');
+            }
+        }
+    });
+    child.stderr.on('data', () => {});
+    child.on('error', (e) => {
+        if (!res.writableEnded) { res.write(JSON.stringify({ done: true, success: false, error: e.message }) + '\n'); res.end(); }
+    });
+    child.on('close', (code) => {
         const summaryPath = path.join(path.dirname(etlPath), path.basename(etlPath, '.etl') + '.decode.json');
         const summary = fs.existsSync(summaryPath)
             ? JSON.parse(fs.readFileSync(summaryPath, 'utf8').replace(/^\uFEFF/, ''))
             : null;
 
-        // Preview: first 120 hidclass/hidusb lines, streamed so a huge decode does not load fully.
         const preview = [];
         if (fs.existsSync(outTxt)) {
             const fd = fs.openSync(outTxt, 'r');
             try {
                 const total = fs.fstatSync(fd).size;
-                const buf = Buffer.alloc(1 << 20);
+                const buffer = Buffer.alloc(1 << 20);
                 let pos = 0, carry = '';
                 const rx = /\[(hidclass|hidusb)\]/;
                 while (preview.length < 120 && pos < total) {
-                    const n = fs.readSync(fd, buf, 0, buf.length, pos);
+                    const n = fs.readSync(fd, buffer, 0, buffer.length, pos);
                     if (n <= 0) break;
                     pos += n;
-                    const chunk = carry + buf.toString('utf8', 0, n);
+                    const chunk = carry + buffer.toString('utf8', 0, n);
                     const lines = chunk.split('\n');
                     carry = lines.pop();
                     for (const line of lines) {
@@ -616,10 +643,11 @@ app.post('/api/wpp/decode', upload.single('etlFile'), (req, res) => {
             } finally { fs.closeSync(fd); }
         }
 
-        res.json({ success: true, summary, preview, decodedPath: outTxt });
-    } catch (e) {
-        res.status(500).json({ success: false, error: e.message });
-    }
+        if (!res.writableEnded) {
+            res.write(JSON.stringify({ done: true, success: code === 0, summary, preview, decodedPath: outTxt }) + '\n');
+            res.end();
+        }
+    });
 });
 // API: published list prices used by the UI's cost estimate.
 app.get('/api/ai/pricing', (req, res) => {
