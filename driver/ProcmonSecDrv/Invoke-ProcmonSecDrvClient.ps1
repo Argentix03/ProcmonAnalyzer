@@ -58,9 +58,47 @@ namespace ProcmonPhase4Driver {
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        // The driver gates IRP_MJ_CREATE on SeDebugPrivilege, which is present in an elevated
+        // admin token but DISABLED by default. Enable it before opening the device.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LUID { public uint LowPart; public int HighPart; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_PRIVILEGES { public uint PrivilegeCount; public LUID Luid; public uint Attributes; }
+
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool LookupPrivilegeValue(string system, string name, out LUID luid);
+        [DllImport("advapi32.dll", SetLastError = true)] private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TOKEN_PRIVILEGES newState, uint bufferLength, IntPtr previousState, IntPtr returnLength);
+
+        private static void EnableDebugPrivilege() {
+            const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+            const uint TOKEN_QUERY = 0x0008;
+            const uint SE_PRIVILEGE_ENABLED = 0x0002;
+            IntPtr token;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out token)) return;
+            try {
+                LUID luid;
+                if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out luid)) return;
+                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
+                tp.PrivilegeCount = 1;
+                tp.Luid = luid;
+                tp.Attributes = SE_PRIVILEGE_ENABLED;
+                AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+            } finally {
+                CloseHandle(token);
+            }
+        }
+
+        public static int LastOpenError = 0;
+
         private static IntPtr OpenDriverDevice() {
+            EnableDebugPrivilege();
             IntPtr h = CreateFileW("\\\\.\\ProcmonSecDrv", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
-            if (h == new IntPtr(-1)) return IntPtr.Zero;
+            if (h == new IntPtr(-1)) {
+                LastOpenError = Marshal.GetLastWin32Error();
+                return IntPtr.Zero;
+            }
+            LastOpenError = 0;
             return h;
         }
 
@@ -72,12 +110,14 @@ namespace ProcmonPhase4Driver {
             public uint BufferedHandleEvents;
             public bool FileCallbacksActive;
             public uint FileCallbackStatus;
+            public int OpenError;
+            public int IoctlError;
         }
 
         public static PingResult Ping() {
             PingResult res = new PingResult();
             IntPtr h = OpenDriverDevice();
-            if (h == IntPtr.Zero) return res;
+            if (h == IntPtr.Zero) { res.OpenError = LastOpenError; return res; }
             try {
                 byte[] outBuf = new byte[24];
                 int ret = 0;
@@ -91,6 +131,8 @@ namespace ProcmonPhase4Driver {
                         res.FileCallbacksActive = BitConverter.ToUInt32(outBuf, 16) != 0;
                         res.FileCallbackStatus  = BitConverter.ToUInt32(outBuf, 20);
                     }
+                } else {
+                    res.IoctlError = Marshal.GetLastWin32Error();
                 }
             } finally {
                 CloseHandle(h);
