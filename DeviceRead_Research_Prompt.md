@@ -58,7 +58,7 @@ A read of your **own** data in your **own** session is not a finding. Say so and
 2. Run `Test-HidInputCapture.ps1 -Correlate` with **synthetic** input only (`zzq-test-1234`). A confirmed verdict means the payload set changed while typing.
 3. Derive the bit map **by correlation**: press one key, record which bit flips. Do not trust a hand-written map; firmware revisions differ.
 4. Prove the boundary: trigger a UAC prompt on the VM, type a synthetic password into it, and confirm reports keep changing. Then repeat over the Winlogon screen if the VM allows it.
-5. Prove the origin: stop all vendor software (the iCUE/vendor service set) and repeat step 3. If the mirror stops, it was re-emitted by user-mode vendor software and does **not** reach the secure desktop; say so and downgrade the claim to "session-wide".
+5. Prove the origin: stop the device vendor's software (its background services / control utility) and repeat step 3. If the mirror stops, it was re-emitted by user-mode vendor software and does **not** reach the secure desktop; say so and downgrade the claim to "session-wide".
 
 **What a solid verdict contains:** collection path, usage page/usage, report ID, report length, the observed bit-to-key table (for the keys you tested), the quiet/typing differential, the UAC/Winlogon result, and the vendor-software-off result.
 

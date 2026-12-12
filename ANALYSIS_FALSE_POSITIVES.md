@@ -207,5 +207,5 @@ The read-surface phase (Phase 2.5) adds disclosure primitives, which have their 
 | FP-R9 | **Device name != driver name** | The FP-1 category error: `\Device\X` and `Services\Y` are unrelated objects. | Device SDs are never derived from `Services\*\Security`. |
 | FP-R10 | **Readable by SYSTEM only** | Not an escalation. | `ReadableFrom` must be LowPriv, AppContainer or MediumILAdmin. |
 | FP-R11 | **Encrypted / keyed blob** | A DPAPI blob or EFS file is a chain item, not a standalone finding. | Classified as `KeePassDatabase` (Medium) or documented as a chain item. |
-| FP-R12 | **Documented vendor interface** | RW on a vendor HID collection is the vendor API (iCUE/OpenRGB). | `Hid_CommandChannel_Write` fires only on input devices with output/feature reports; severity Medium, never credited as code exec. |
+| FP-R12 | **Documented vendor interface** | RW on a vendor HID collection is the vendor's own API (their control utility, or an OpenRGB-style tool). | `Hid_CommandChannel_Write` fires only on input devices with output/feature reports; severity Medium, never credited as code exec. |
 | FP-R13 | **Mode-gated mirror** | The vendor mirror may only stream while vendor software runs. | `Test-HidInputCapture.ps1` records the vendor-software-off result; a mode-dependent capture is downgraded to session-wide. |

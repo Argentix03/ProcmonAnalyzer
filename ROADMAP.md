@@ -156,6 +156,8 @@ Windows HID access is keyed on the **top-level-collection usage**, not the DACL.
 
 #### 4.0.3 Confirmed instance: Corsair K55 RGB (`VID_1B1C/PID_1B3D`)
 
+> **Measurement record only.** The rules, prompts and code paths below are device-agnostic: nothing keys off this VID/PID, this vendor, or this host. The instance documents what was verified; any HID collection matching the generic heuristics is treated the same way.
+
 A vendor collection mirrors the **full physical key state as a bitmap**. It is readable by a Medium-IL standard user and yields a complete keylogger — not the keyboard collection (denied), the vendor one:
 
 | Collection | Usage | `READ` | `WRITE` | In/Out/Feat | Btn/Val caps | Mirror sig |

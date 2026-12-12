@@ -34,7 +34,7 @@
     Record non-HID device handles too.
 
 .EXAMPLE
-    .\Get-DeviceHandleOwners.ps1 -ProcessName iCUE -DeviceCatalogPath .\hid_device_catalog.json
+    .\Get-DeviceHandleOwners.ps1 -ProcessName MyVendorApp -DeviceCatalogPath .\hid_device_catalog.json
 #>
 [CmdletBinding()]
 param(

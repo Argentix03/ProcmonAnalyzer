@@ -84,7 +84,7 @@ A HID collection handle resolves to an **opaque PDO** (`\Device\00000086`), not 
 
 ```powershell
 # full coverage needs elevation; target processes to keep it fast
-.\scripts\Get-DeviceHandleOwners.ps1 -ProcessName iCUE -DeviceCatalogPath .\hid_device_catalog.json
+.\scripts\Get-DeviceHandleOwners.ps1 -ProcessName MyVendorApp -DeviceCatalogPath .\hid_device_catalog.json
 ```
 
 - Standard user: only same-user processes are reachable (`PROCESS_DUP_HANDLE` denied elsewhere) - the JSON records `Elevated` and `Coverage` so a partial result is never read as "nothing found".
