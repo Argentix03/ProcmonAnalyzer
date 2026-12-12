@@ -68,7 +68,7 @@ Classification (from the report descriptor, via `HidP_GetCaps` / `HidP_GetValueC
 
 `MIRROR_SIG = UsagePage >= 0xFF00 && InputReportByteLength >= 60 && OutputReportByteLength == 0 && NumberInputButtonCaps == 0 && NumberInputValueCaps >= 1 && NumberLinkCollectionNodes == 1` - a structural hint that a vendor collection mirrors key state. Severity is `High` from the signature alone (promote to Critical only after the VM-gated dynamic verifier proves one-bit-per-key capture). Keyboard-usage report descriptors (`0x07` among input value caps) are stronger static evidence.
 
-`Hid_CommandChannel_Write` fires only on devices that also expose a System-class collection (i.e. real input devices) and declare output/feature reports - the iCUE/RGB-class vendor channel. A headset or fan-controller control channel is documented vendor API, not an escalation (FP-R12).
+`Hid_CommandChannel_Write` fires only on devices that also expose a System-class collection (i.e. real input devices) and declare output/feature reports - the vendor's control/RGB-class channel. A headset or fan-controller control channel is documented vendor API, not an escalation (FP-R12).
 
 **The catalog builder never calls `ReadFile`, `HidD_GetFeature`, `SetFeature` or `SetOutputReport`.** Report capture and the secure-desktop test belong to the VM-gated dynamic verifier (`Test-HidInputCapture.ps1`), used only when a trace lead needs confirmation.
 

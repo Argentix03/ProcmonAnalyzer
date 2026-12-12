@@ -196,7 +196,7 @@ The read-surface phase (Phase 2.5) adds disclosure primitives, which have their 
 
 | ID | Class | Why it is false | Mitigation implemented |
 |----|-------|-----------------|------------------------|
-| FP-R1 | **SDDL != access** | A HID collection SDDL that grants `Everyone 0x1201bf` can still refuse `FILE_READ_DATA` at create time (measured on the K55 keyboard). A DACL-only device verdict is worthless. | Device read claims require `ProbeMethod=empirical-open`; the SDDL is recorded as context only. |
+| FP-R1 | **SDDL != access** | A HID collection SDDL that grants `Everyone 0x1201bf` can still refuse `FILE_READ_DATA` at create time (measured on a reference keyboard). A DACL-only device verdict is worthless. | Device read claims require `ProbeMethod=empirical-open`; the SDDL is recorded as context only. |
 | FP-R2 | **System TLC denial is by design** | Keyboard/mouse/pen/touch collections are opened exclusively by the OS. The denial is the control, not a bug. | `Hid_InputCapture_SystemTLC` is a canary: it fires only when a system collection *accepts* `FILE_READ_DATA`. |
 | FP-R3 | **Shared TLC without the mirror signature** | Most vendor/consumer collections are readable and carry only RGB/telemetry. | `Hid_InputCapture_SharedTLC` requires `MIRROR_SIG` (or a keyboard-usage descriptor); otherwise the lead is `Hid_DeviceStateLeak` at Low. |
 | FP-R4 | **Same session / own data** | Reading your own console/clipboard/screen is not escalation. | Cross-IL, cross-session or secure-desktop reach required for High/Critical. |
