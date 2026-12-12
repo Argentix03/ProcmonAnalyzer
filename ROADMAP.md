@@ -734,10 +734,17 @@ Exit criteria: from the UI, a single click runs `hid-catalog` and shows the coll
 
 ## 10. Backlog (post-Rev 4.2.1)
 
-Ordered, not committed. None of these are required for the current contract.
+Ordered, not committed. None of these are required for the current contract. Item 3 (signed distribution) is intentionally last: it adds packaging churn to every change, the audience handles SmartScreen/AV themselves, and signing does not remove the EV + Microsoft driver-verification requirement for kernel drivers.
 
 1. **Multi-session correlation (read side) - [IMPLEMENTED 2026-12-13].** `Get-DeviceHandleOwners.ps1` now enumerates WTS sessions (`WTSEnumerateSessions` + `WTSQuerySessionInformation`) and records per handle `SessionName`, `SessionState`, `SessionUser`, `SameSessionAsConsole`, plus a `Sessions[]` block and `ConsoleSessionId`. The analyzer carries `HolderSessionUser` / `ConsoleSessionUser` / `CrossUser` and names "DIFFERENT USER" in `SessionScope`, so a lead can say "session 2 (DOM\\admin) reads the console device held by session 1 (DOM\\user)". Secure-desktop status is not applicable: the collection simply does not receive secure-desktop input.
 2. **Streaming AI responses + cost accounting - [IMPLEMENTED 2026-12-13].** `callAI` streams (Gemini `generateContentStream`, OpenAI/DeepSeek chat completions with `stream_options.include_usage`, Anthropic messages stream), forwards delta progress to the browser, and reports `tokensIn` / `tokensOut` / `estimatedCostUsd` / provider / model in the `done` event. `GET /api/ai/pricing` exposes the list-price table; the settings modal shows accumulated estimated spend.
-3. **Packaging - [IMPLEMENTED 2026-12-13].** `Setup.ps1` checks PowerShell/Node/npm, installs UI dependencies when missing, counts skills, and reports the optional MSVC/WDK/signtool toolchain. `Start-UI.ps1` runs the check then serves the UI (`-Port` supported; the server reads `PORT`). A signed launcher is still future work if this is ever distributed.
+3. **Packaging (scripts) - [IMPLEMENTED 2026-12-13]; signed launcher - [DEFERRED, end of plan, likely never].** `Setup.ps1` checks PowerShell/Node/npm, installs UI dependencies when missing, counts skills, and reports the optional MSVC/WDK/signtool toolchain. `Start-UI.ps1` runs the check then serves the UI (`-Port` supported; the server reads `PORT`).
+
+   **A signed launcher / MSIX distribution is deliberately pushed to the very end of the plan and is probably out of scope.** Rationale:
+   - the audience is security researchers and developers who already handle execution policy, unsigned scripts, SmartScreen and AV allow-listing;
+   - an executable wrapper plus signing would make every code change a packaging risk (rebuild, re-sign, re-test), slowing development for no functional gain;
+   - signing does not solve driver distribution anyway: a kernel driver needs an EV certificate plus Microsoft's driver signing programme (attestation/WHQL), which is a separate, expensive track and not something a launcher changes.
+
+   If this ever ships to a third party, the trust/allow-listing steps belong in that distribution project, not in the daily development loop.
 4. **Misc-Scans dispatcher.** See section 9.2 - `scans.json` + `Invoke-MiscScan.ps1` + `misc_scans/<id>/<utc>.json`, with the existing enrichers registered.
 5. **VM validation runs** (section 8.2, phase 2.5) and **Module 5** (section 8.2, phase 4) stay VM-gated.
