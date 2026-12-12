@@ -56,7 +56,7 @@ What the UI does on your behalf:
 
 ## Capturing a trace
 
-`NativeTrace.ps1` (download from the UI) is capture-only: it records ETW file/registry/process/security/RPC/COM/WMI events and writes `NativeWritablePaths.csv`. It does **not** run enrichments - those run when you upload the CSV. Add `-IncludeHidWpp` to also record hidclass/hidusb WPP events (decode with `tracefmt` + TMFs; see ROADMAP 5.1).
+`NativeTrace.ps1` (download from the UI) is capture-only: it records ETW file/registry/process/security/RPC/COM/WMI events and writes `NativeWritablePaths.csv`. It does **not** run enrichments - those run when you upload the CSV. Add `-IncludeHidWpp` to also record hidclass/hidusb WPP events; decode them end to end with `skills/Decode-HidWpp/scripts/Decode-HidWppTrace.ps1 -EtlPath <etl>` (symbol server -> tracepdb -> tracefmt).
 
 ## Tests
 
@@ -65,6 +65,7 @@ What the UI does on your behalf:
 .\Test-ReadSurfaces.ps1    # trace-device contract (12)
 .\Test-DeviceRead.ps1      # handle-audit classification, enricher fixture, -IncludeHidWpp manifest
 .\Test-MiscScans.ps1       # misc-scan registry, dispatcher run, meta record, refusals
+.\Test-WppDecode.ps1       # capture -IncludeHidWpp + decode end to end (skips unelevated)
 ```
 ```
 
