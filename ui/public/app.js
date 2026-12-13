@@ -348,6 +348,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function renderSafeMarkdownInline(text) {
+
+        return escapeHtml(text)
+            .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+            .replace(/`(.*?)`/g, '<code style="background:rgba(255,255,255,0.1); padding:2px 4px; border-radius:3px;">$1</code>');
+    }
+
     // Minimal safe markdown renderer for research prompts / AI prompt preview.
     function renderMarkdownSafe(md) {
         const lines = String(md || '').split('\n');
@@ -376,11 +382,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (inCode) html += '</code></pre>';
         return html;
-    }
-
-        return escapeHtml(text)
-            .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-            .replace(/`(.*?)`/g, '<code style="background:rgba(255,255,255,0.1); padding:2px 4px; border-radius:3px;">$1</code>');
     }
 
     // Fetch models if connected
