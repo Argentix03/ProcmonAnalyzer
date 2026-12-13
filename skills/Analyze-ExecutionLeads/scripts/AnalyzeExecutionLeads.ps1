@@ -1464,6 +1464,7 @@ foreach ($entry in $rawData) {
             $reason = "$opStatus ($resStatus) on a path writable from '$writableFrom' during an RPC-handling thread [$rpcContext] $impStatus. The correlation is thread-level, not a proven path flow: the path may be reached by the RPC handler, or merely by code that shares the thread. Treat the controllable path itself as the surface (plant / redirect / replace it and observe whether the privileged consumer acts on it). Effective principal: $effectivePrincipal."
             if (-not $rpcHasOpNum) {
                 $reason += " OpNum was not captured — the specific method is unconfirmed, so trigger reachability still needs to be established."
+            $reason += " Caller authentication: if this handler trusts the caller by image signature alone (no integrity/session/path check), a lower-integrity signed host, injection into a signed process, or a sideloaded DLL bypasses it - test that before treating the signature as a gate."
             }
             if (-not $rpcSucceeded) {
                 $reason += " The path did not exist at the time (NAME NOT FOUND): the surface is the ability to create or redirect it, not a value the consumer already consumed."
@@ -1739,7 +1740,7 @@ foreach ($entry in $rawData) {
             } else {
                 "not writable from any tracked perspective"
             }
-            $hint = "Privileged-actor-on-path candidate (no primitive rule matched). Path is $writabilityNote. Effective principal: $effectivePrincipal. Direction: $opDirection. Worth checking: (1) DLL search-order / KnownDLLs override, (2) ImagePath / ServiceDll in a paired registry key, (3) auto-elevated COM server load, (4) signed-binary side-loading, (5) supply-chain plant if path is a vendor install dir, (6) for UNC: SMB credential exposure / MitM."
+            $hint = "Privileged-actor-on-path candidate (no primitive rule matched). Path is $writabilityNote. Effective principal: $effectivePrincipal. Direction: $opDirection. Worth checking: (1) DLL search-order / KnownDLLs override, (2) ImagePath / ServiceDll in a paired registry key, (3) auto-elevated COM server load, (4) signed-binary side-loading, (5) supply-chain plant if path is a vendor install dir, (6) for UNC: SMB credential exposure / MitM, (7) if the consumer authenticates callers by signature only, test a lower-integrity signed host / injection into a signed process / sideloaded DLL."
             if ($anyWrite -and $anyRead) {
                 $hint += " NOTE: BOTH read and write observed → race-window candidate."
             } elseif ($opDirection -eq "Write") {

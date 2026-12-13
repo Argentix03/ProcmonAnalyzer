@@ -137,6 +137,17 @@ escalate, you can just abuse the impersonation itself).
 
 ---
 
+### Caller authentication: a signature check is not authentication
+
+Privileged services, brokers, IPC endpoints and user-mode helpers often accept a request because the **caller's image is signed** (WinVerifyTrust / CryptQueryObject / catalog lookup / GetFileVersionInfo). If the decision binds only to "is signed", treat it as a weakness to pursue, not as a mitigation:
+
+- **Low-integrity signed host** - run a legitimately signed binary the target trusts at Medium/Low integrity (its own CLI, updater or broker client). The signature is unchanged; integrity, session and arguments are attacker-controlled.
+- **Injection into a signed process** - if the target validates the process image (not memory) and that process is same-user, non-PPL, with CFG/ACG off, inject and call from inside it.
+- **DLL sideloading** - an old or unrelated signed binary fetched from the internet still carries a valid signature; plant the DLL it loads.
+- **Signed binary as a proxy** - drive a signed binary's attacker-controlled arguments/config/environment so the privileged operation is performed for you.
+- **Signer pinning** - distinguish "any valid signer" from a pinned publisher/thumbprint; only pinning narrows the attack.
+
+Verification: does the callee also check caller integrity/session, image path, process protection (PPL), or a handle/nonce it issued? If not, the signature check is a bypassable gate. Reproduce on a snapshotted VM with the real signed binary at lower integrity, then with a sideloaded DLL, and record which route works.
 ## 5. PoC requirements (what an "EXPLOITABLE" verdict must include)
 
 A complete PoC must show **all** of the following:

@@ -1022,9 +1022,15 @@ foreach ($lead in $selectedLeads) {
         $idaSteps.Add([PSCustomObject]@{
             Step     = $idaSteps.Count + 1
             Tool     = "decompile_function"
-            Args     = @{ VerifyQuestions = @("Q1_OpenFlags", "Q2_ImpersonationCheck", "Q3_SinkDataFlow", "Q4_CallerTrigger") }
+            Args     = @{ VerifyQuestions = @("Q1_OpenFlags", "Q2_ImpersonationCheck", "Q3_SinkDataFlow", "Q4_CallerTrigger", "Q5_CallerAuthentication") }
             Purpose  = "Decompile candidate sink functions and call get_callers upward to document the exact RPC/COM/Task/Service/IOCTL entry point."
         })
+    }
+
+    $q5CallerAuth = if ($impSigTrust.Count -gt 0) {
+        "Signature-verification APIs present ($($impSigTrust -join ', ')) - determine whether the callee also checks caller integrity/session/image path/process protection. A signature-only check is bypassable by a lower-integrity signed host, injection into a signed process, or a sideloaded DLL."
+    } else {
+        "No signature-verification API detected in the import table; caller authentication may still exist (RPC/COM ACLs, tokens). Establish whether it binds to signature, integrity, session or path before assuming trust."
     }
 
     $verRecord = [PSCustomObject]@{
@@ -1060,6 +1066,7 @@ foreach ($lead in $selectedLeads) {
         DaclSecurityApis        = $impDaclSinks
         FileRegSinkApis         = $impFileRegSinks
         RpcComIpcApis           = $impRpcComIpc
+        SignatureTrustApis      = $impSigTrust
         MatchedStringRvas       = $matchedRvas
         RpcServerInterfaces     = $rpcEndpointsSummary
         StaticTriageStatus      = $staticStatus
@@ -1067,6 +1074,7 @@ foreach ($lead in $selectedLeads) {
         Q2_ImpersonationCheck   = $q2Impersonation
         Q3_SinkIdentification   = $q3Sink
         Q4_TriggerReachability  = $q4Trigger
+        Q5_CallerAuthentication = $q5CallerAuth
         IdaMcpSteps             = @($idaSteps)
     }
 
@@ -1129,6 +1137,7 @@ foreach ($v in $verificationResults) {
     [void]$md.AppendLine("- **Q2 (Impersonation Check):** $($v.Q2_ImpersonationCheck)")
     [void]$md.AppendLine("- **Q3 (Downstream Sink):** $($v.Q3_SinkIdentification)")
     [void]$md.AppendLine("- **Q4 (Trigger Reachability):** $($v.Q4_TriggerReachability)")
+[void]$md.AppendLine("- **Q5 (Caller Authentication):** $($v.Q5_CallerAuthentication)")
     [void]$md.AppendLine("")
 }
 
