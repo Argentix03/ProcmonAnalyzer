@@ -274,7 +274,6 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
         psParse.stderr.on('data', (data) => console.error(`[Parser Error]: ${data}`));
 
         psParse.on('error', (err) => {
-            try { fs.unlinkSync(csvPath); } catch (ex) { }
             if (!res.writableEnded) {
                 res.end(JSON.stringify({ error: `Parser spawn error: ${err.message}` }));
             }
@@ -283,7 +282,6 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
         psParse.on('close', (code) => {
             if (code !== 0) {
                 console.log(`Parser failed with code ${code}`);
-                try { fs.unlinkSync(csvPath); } catch (ex) { }
                 return res.end(JSON.stringify({ error: "Parser failed" }));
             }
 
@@ -333,14 +331,12 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
             psAnalyze.stderr.on('data', (data) => console.error(`[Analyzer Error]: ${data}`));
 
             psAnalyze.on('error', (err) => {
-                try { fs.unlinkSync(csvPath); } catch (ex) { }
                 if (!res.writableEnded) {
                     res.end(JSON.stringify({ error: `Analyzer spawn error: ${err.message}` }));
                 }
             });
 
             psAnalyze.on('close', (acode) => {
-                try { fs.unlinkSync(csvPath); } catch (ex) { } // Cleanup the massive CSV trace on both success and failure
                 if (acode !== 0) {
                     return res.end(JSON.stringify({ error: "Analyzer failed" }));
                 }
@@ -734,9 +730,10 @@ app.get('/api/trace-path', (req, res) => {
     const project = sanitizeProjectName(String((req.query || {}).project || ''));
     const name = path.basename(String((req.query || {}).file || ''));
     if (!project || !name) return res.status(400).json({ success: false, error: 'Missing project or file' });
-    const full = path.join(PROJECTS_DIR, project, name);
-    const exists = fs.existsSync(full);
-    // Return the expected path even when the file is gone (uploads may be consumed after parsing).
+    const projectPath = path.join(PROJECTS_DIR, project, name);
+    const uploadPath = path.join(UPLOAD_DIR, name);
+    const exists = fs.existsSync(projectPath) || fs.existsSync(uploadPath);
+    const full = fs.existsSync(projectPath) ? projectPath : uploadPath;
     res.json({ success: true, project, file: name, exists, path: full });
 });
 // API: the compact host-state context the cognitive prompt receives (for inspection).

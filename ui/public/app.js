@@ -1398,7 +1398,7 @@ document.addEventListener('DOMContentLoaded', () => {
         add('Detail', item.Detail);
 
         const deduction = item.DetailedReason || item.Hint || '';
-        let md = '> **Lead context injected by ProcmonAnalyzer.** This is the specific lead the prompt was opened for; use it as the concrete target.\n\n';
+        let md = '> **Lead context injected by ProcmonAnalyzer.** This is the specific lead the prompt was opened for; use it as the concrete target.\n\n';        md += '> **Trace-scope disclaimer:** this trace is a point-in-time capture. It may be stale, filtered, or missing the events needed to confirm this lead - treat it as a pointer, not proof, and produce your own focused trace(s) on the research VM as part of the investigation.\n\n';
         md += '| Field | Value |\n|---|---|\n' + rows.join('\n') + '\n\n';
         md += '## Vulnerable path event telemetry\n\n';
         md += '- Operation: ' + (item.Operation || item.Operations || '(n/a)') + (item.OperationDirection ? ' (' + item.OperationDirection + ')' : '') + '\n';
