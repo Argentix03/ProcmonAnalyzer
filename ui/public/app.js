@@ -348,6 +348,36 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function renderSafeMarkdownInline(text) {
+    // Minimal safe markdown renderer for research prompts / AI prompt preview.
+    function renderMarkdownSafe(md) {
+        const lines = String(md || '').split('\n');
+        let html = '';
+        let inCode = false;
+        const inline = (s) => escapeHtml(s)
+            .replace(/`([^`]+)`/g, '<code>$1</code>')
+            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+        for (const raw of lines) {
+            const line = raw.replace(/\s+$/, '');
+            if (/^```/.test(line)) {
+                html += inCode ? '</code></pre>' : '<pre><code>';
+                inCode = !inCode;
+                continue;
+            }
+            if (inCode) { html += escapeHtml(line) + '\n'; continue; }
+            if (!line.trim()) { html += '<div style="height:6px"></div>'; continue; }
+            const h = line.match(/^(#{1,4})\s+(.*)$/);
+            if (h) { const lvl = h[1].length; html += '<h' + lvl + '>' + inline(h[2]) + '</h' + lvl + '>'; continue; }
+            const li = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+            if (li) { html += '<div style="display:flex; gap:8px; margin:3px 0;"><span style="color:var(--accent);">&#8226;</span><span>' + inline(li[1]) + '</span></div>'; continue; }
+            if (line.startsWith('> ')) { html += '<blockquote>' + inline(line.slice(2)) + '</blockquote>'; continue; }
+            html += '<p>' + inline(line) + '</p>';
+        }
+        if (inCode) html += '</code></pre>';
+        return html;
+    }
+
         return escapeHtml(text)
             .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
             .replace(/`(.*?)`/g, '<code style="background:rgba(255,255,255,0.1); padding:2px 4px; border-radius:3px;">$1</code>');
@@ -1116,7 +1146,7 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             const d = await res.json();
             if (!d.success) { if (promptMetaEl) promptMetaEl.textContent = 'preview failed'; return; }
-            if (promptPreviewEl) promptPreviewEl.textContent = d.prompt;
+            if (promptPreviewEl) promptPreviewEl.innerHTML = renderMarkdownSafe(d.prompt);
             if (promptMetaEl) promptMetaEl.textContent = '(' + d.chars.toLocaleString() + ' chars, ~' + d.approxTokens.toLocaleString() + ' tokens, ' + d.chunkSize + ' item(s))';
             if (warnTokens) warnTokens.textContent = '~ ' + d.approxTokens.toLocaleString();
             promptPreviewTokens = d.approxTokens;
@@ -1261,11 +1291,68 @@ document.addEventListener('DOMContentLoaded', () => {
             });
     }
 
-    function loadPrompt(id) {
-        if (!id) {
-            promptViewer.classList.add('hidden');
-            return;
-        }
+    const promptModal       = document.getElementById('promptModal');
+    const promptModalTitle  = document.getElementById('promptModalTitle');
+    const promptModalFile   = document.getElementById('promptModalFile');
+    const promptModalBadge  = document.getElementById('promptModalBadge');
+    const promptModalBody   = document.getElementById('promptModalBody');
+    const promptModalCopy   = document.getElementById('promptModalCopy');
+    const promptModalDownload = document.getElementById('promptModalDownload');
+
+    function buildLeadContextMd(item) {
+        const rows = [];
+        const add = (k, v) => {
+            if (v === undefined || v === null || String(v).trim() === '') return;
+            rows.push('| ' + k + ' | ' + String(v).replace(/\|/g, '\\|') + ' |');
+        };
+        add('Path', item.Path);
+        add('Type', item.Type);
+        add('Severity', item.Severity);
+        add('Exploit primitive', item.ExploitPrimitive);
+        add('Escalation', item.EscalationCategory);
+        add('Processes', item.Processes);
+        add('Operations', item.Operations);
+        add('Direction', item.OperationDirection);
+        add('Result', item.Result);
+        add('Integrity', item.Integrity);
+        add('Writable from', item.WritableFrom);
+        add('Readable from', item.ReadableFrom);
+        add('Effective principal', item.EffectivePrincipal);
+        add('Device key', item.DeviceKey);
+        add('Input class', item.InputClass);
+        add('Session scope', item.SessionScope);
+        add('Holder session user', item.HolderSessionUser);
+        add('Console session user', item.ConsoleSessionUser);
+        add('Trace / time', [item.TraceFile, item.Timestamp].filter(Boolean).join(' @ '));
+        add('Detail', item.Detail);
+
+        const deduction = item.DetailedReason || item.Hint || '';
+        let md = '> **Lead context injected by ProcmonAnalyzer.** This is the specific lead the prompt was opened for; use it as the concrete target.\n\n';
+        md += '| Field | Value |\n|---|---|\n' + rows.join('\n') + '\n\n';
+        md += '## Vulnerable path event telemetry\n\n';
+        md += '- Operation: ' + (item.Operation || item.Operations || '(n/a)') + (item.OperationDirection ? ' (' + item.OperationDirection + ')' : '') + '\n';
+        md += '- Result: ' + (item.Result || '(n/a)') + '\n';
+        md += '- Detail: ' + (item.Detail || '(none)') + '\n';
+        if (item.TraceFile) md += '- Source: ' + item.TraceFile + (item.Timestamp ? ' @ ' + item.Timestamp : '') + '\n';
+        md += '\n## Analytical deduction\n\n' + (deduction || '(none)') + '\n\n';
+        md += '> The deduction above already includes any AI-updated Hint/DetailedReason, if a cognitive analysis ran on this lead.\n\n';
+        md += '---\n\n# Research prompt\n\n';
+        return md;
+    }
+
+    function openPromptModal(title, file, content, injected) {
+        if (!promptModal) return;
+        activePromptContent = content;
+        activePromptFilename = file || 'prompt.md';
+        promptModalTitle.textContent = title || 'Research Prompt';
+        promptModalFile.textContent = file || '';
+        if (promptModalBadge) promptModalBadge.style.display = injected ? 'inline-block' : 'none';
+        promptModalBody.innerHTML = renderMarkdownSafe(content);
+        promptModal.classList.remove('hidden');
+    }
+
+    function loadPrompt(id, leadItem) {
+        if (!id) return;
         promptSelect.value = id;
         return fetch('/api/research-prompts/' + encodeURIComponent(id))
             .then(r => r.json())
@@ -1274,16 +1361,46 @@ document.addEventListener('DOMContentLoaded', () => {
                     alert('Failed to load prompt: ' + (data.error || 'unknown error'));
                     return;
                 }
-                activePromptContent  = data.content || '';
-                activePromptFilename = data.file || (id + '.md');
-                promptViewerTitle.textContent = data.title || id;
-                promptViewerFile.textContent  = data.file  || '';
-                promptBody.textContent        = activePromptContent;
-                promptViewer.classList.remove('hidden');
-                promptViewer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                let content = data.content || '';
+                const injected = !!leadItem;
+                if (leadItem) content = buildLeadContextMd(leadItem) + content;
+                openPromptModal(data.title || id, data.file, content, injected);
             });
     }
 
+    function openPromptWithLeadContext(id, item) {
+        document.getElementById('detailsModal').classList.add('hidden');
+        const targetTab = document.querySelector('.tab[data-target="promptsPanel"]');
+        if (targetTab) targetTab.click();
+        if (item) loadPrompt(id, item);
+        else loadPrompt(id);
+    }
+
+    if (promptModalCopy) {
+        promptModalCopy.addEventListener('click', () => {
+            if (!activePromptContent) return;
+            navigator.clipboard.writeText(activePromptContent).then(() => {
+                const orig = promptModalCopy.textContent;
+                promptModalCopy.textContent = 'Copied';
+                setTimeout(() => { promptModalCopy.textContent = orig; }, 1500);
+            }).catch(err => alert('Clipboard write failed: ' + err.message));
+        });
+    }
+
+    if (promptModalDownload) {
+        promptModalDownload.addEventListener('click', () => {
+            if (!activePromptContent || !activePromptFilename) return;
+            const blob = new Blob([activePromptContent], { type: 'text/markdown' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url; a.download = activePromptFilename;
+            document.body.appendChild(a); a.click();
+            document.body.removeChild(a); URL.revokeObjectURL(url);
+        });
+    }
+
+    const closePromptModal = document.getElementById('closePromptModal');
+    if (closePromptModal) closePromptModal.addEventListener('click', () => promptModal.classList.add('hidden'));
     promptSelect.addEventListener('change', (e) => loadPrompt(e.target.value));
 
     promptCopyBtn.addEventListener('click', () => {
@@ -1468,7 +1585,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Switch to the Research Prompts tab and load the matched prompt
         const targetTab = document.querySelector('.tab[data-target="promptsPanel"]');
         if (targetTab) targetTab.click();
-        loadPrompt(pendingPromptIdForModal);
+        openPromptWithLeadContext(pendingPromptIdForModal, activeModalItem);
     });
 
     document.getElementById('proceedAiBtn').addEventListener('click', async () => {

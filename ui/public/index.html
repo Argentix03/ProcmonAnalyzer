@@ -7,7 +7,7 @@
     <title>Friends & Security Procmon Trace Analyzer</title>
     <link rel="icon" type="image/png" href="logo.png">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="style.css?v=4">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
 </head>
@@ -644,6 +644,22 @@
         </div>
     </div>
 
+    <!-- Research Prompt Modal (markdown, scrollable, lead-context aware) -->
+    <div class="modal-overlay hidden" id="promptModal">
+        <div class="modal-content" style="max-width: 920px;">
+            <button class="close-btn" id="closePromptModal">&times;</button>
+            <h3 class="modal-title" id="promptModalTitle">Research Prompt</h3>
+            <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <span id="promptModalFile" style="font-family:monospace;"></span>
+                <span id="promptModalBadge" style="display:none; background:rgba(94,106,210,0.18); color:var(--accent); padding:2px 8px; border-radius:3px;">lead context injected</span>
+            </div>
+            <div id="promptModalBody" class="md-body" style="max-height:60vh; overflow:auto; background:#0b0e14; border:1px solid var(--border); border-radius:6px; padding:14px;"></div>
+            <div style="display:flex; gap:8px; margin-top:14px;">
+                <button id="promptModalCopy" style="background:var(--accent); color:#fff; border:none; padding:8px 14px; border-radius:4px; font-weight:600; cursor:pointer;">Copy to clipboard</button>
+                <button id="promptModalDownload" style="background:transparent; color:var(--text-main); border:1px solid var(--border); padding:8px 14px; border-radius:4px; font-weight:600; cursor:pointer;">Download .md</button>
+            </div>
+        </div>
+    </div>
     <!-- Pre-Analysis Token Warn Modal -->
     <div class="modal-overlay hidden" id="tokenWarnModal">
         <div class="modal-content">
@@ -672,7 +688,7 @@
 
             <div class="detail-group" style="margin-top:12px;">
                 <label>Prompt preview <span id="promptMeta" style="color:var(--text-muted); font-weight:400; font-size:0.78rem;"></span></label>
-                <pre id="promptPreview" style="max-height:240px; overflow:auto; background:#0b0e14; border:1px solid var(--border); border-radius:6px; padding:10px; font-size:11px; white-space:pre-wrap; word-break:break-word;"></pre>
+                <div id="promptPreview" class="md-body" style="max-height:240px; overflow:auto; background:#0b0e14; border:1px solid var(--border); border-radius:6px; padding:10px;"></div>
             </div>
 
             <button id="proceedAiBtn"
