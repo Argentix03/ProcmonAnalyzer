@@ -55,7 +55,7 @@ The server must run **elevated** for full-coverage enrichment (the device-handle
 What the UI does on your behalf:
 
 - **Upload** (CSV/JSON) -> parser -> **device-handle audit** (catalog bootstrap + point-in-time holders) -> read-surface enrichment -> analyzer.
-- **Run enrichments** (sidebar) -> HID catalog, device handles, credential surfaces, system permissions into the active project.
+- **Run enrichments** (sidebar or Read Surfaces tab) -> HID catalog, device handles, credential surfaces, system permissions into the active project, streaming per-step status with a progress bar.
 - **Read Surfaces** tab -> embedded review page for the active project (HID collections, handle holders, credential surfaces), with **Run enrichments** and **Re-analyze project** actions.
 - **AI providers**: Gemini / OpenAI / Claude / DeepSeek - paste a key in the settings card; keys stay in the browser.
 
