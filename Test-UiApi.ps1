@@ -67,6 +67,9 @@ try {
     Check ($html -match 'id="promptModal"') 'prompt modal present'
     Check ($html -match 'id="miscScanSelect"') 'misc scan select present'
     Check ($html -match 'id="promptPreview"') 'prompt preview present'
+    Check ($html -match 'id="enrichProgressBar"') 'enrich progress bar present'
+    $iframe = (Invoke-WebRequest "$baseUrl/read-surfaces.html?v=2" -UseBasicParsing).Content
+    Check ($iframe -match 'id="enrichProgressBar"') 'read-surfaces progress bar present'
 
     Write-Host "[2] AI provider metadata" -ForegroundColor Cyan
     $prov = Invoke-RestMethod "$baseUrl/api/ai/providers"
