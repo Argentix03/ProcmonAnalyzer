@@ -1178,16 +1178,69 @@ function runEnrichment(dir, opts) {
     return results;
 }
 
+const ENRICH_STEPS = [
+    { id: 'hid_catalog', label: 'HID catalog', script: ENRICH_SCRIPTS.catalog, timeout: 120000,
+      args: (dir) => ['-OutputPath', path.join(dir, 'hid_device_catalog.json'), '-Silent'] },
+    { id: 'device_handles', label: 'device handle audit', script: ENRICH_SCRIPTS.handles, timeout: 300000,
+      args: (dir) => ['-OutputPath', path.join(dir, 'device_handles.json'), '-DeviceCatalogPath', path.join(dir, 'hid_device_catalog.json')] },
+    { id: 'read_surfaces', label: 'read-surface audit', script: ENRICH_SCRIPTS.readSurfaces, timeout: 180000,
+      args: (dir) => ['-OutputPath', path.join(dir, 'read_surfaces_audit.json'), '-Silent'] },
+    { id: 'wireless_inventory', label: 'wireless inventory', script: ENRICH_SCRIPTS.wireless, timeout: 120000,
+      args: (dir) => ['-OutputPath', path.join(dir, 'wireless_inventory.json'), '-Silent'] },
+    { id: 'system_permissions', label: 'subsystem DACL audit', script: ENRICH_SCRIPTS.systemPermissions, timeout: 180000, optional: true,
+      args: (dir) => ['-OutputPath', path.join(dir, 'system_permissions_audit.json'), '-SkipWmi', '-Silent'] }
+];
+
+// Streams one status line per step (and any [*] lines the scripts print) instead of blocking.
 app.post('/api/enrich', (req, res) => {
-    try {
-        const project = sanitizeProjectName(String((req.body || {}).project || ''));
-        const dir = project ? path.join(PROJECTS_DIR, project) : ROOT_DIR;
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        const results = runEnrichment(dir, { systemPermissions: !!(req.body || {}).systemPermissions });
-        res.json({ success: results.every(r => r.ok), dir, results });
-    } catch (e) {
-        res.status(500).json({ success: false, error: e.message });
-    }
+    const project = sanitizeProjectName(String((req.body || {}).project || ''));
+    const dir = project ? path.join(PROJECTS_DIR, project) : ROOT_DIR;
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const withSys = !!(req.body || {}).systemPermissions;
+
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders();
+    res.write(JSON.stringify({ status: 'Starting enrichments...' }) + '\n');
+
+    const results = [];
+    let index = 0;
+    const next = () => {
+        const step = ENRICH_STEPS[index];
+        if (!step || (step.optional && !withSys)) return finish();
+        const t0 = Date.now();
+        res.write(JSON.stringify({ status: 'Running ' + step.label + '...' }) + '\n');
+        let settled = false;
+        const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', step.script, ...step.args(dir)], { cwd: ROOT_DIR });
+        let buf = '';
+        child.stdout.on('data', (data) => {
+            buf += data.toString();
+            const lines = buf.split('\n');
+            buf = lines.pop();
+            for (const line of lines) {
+                const t = line.trim();
+                if (/^\[[*+!]\]/.test(t)) res.write(JSON.stringify({ status: t.replace(/^\[[*+!]\]\s*/, '') }) + '\n');
+            }
+        });
+        child.stderr.on('data', () => {});
+        const settle = (ok, error) => {
+            if (settled) return;
+            settled = true;
+            results.push({ step: step.id, ok, seconds: Math.round((Date.now() - t0) / 1000), error });
+            res.write(JSON.stringify({ step: step.id, ok, seconds: results[results.length - 1].seconds }) + '\n');
+            index++;
+            next();
+        };
+        child.on('error', (e) => settle(false, e.message));
+        child.on('close', (code) => settle(code === 0, code === 0 ? undefined : ('exit ' + code)));
+    };
+    const finish = () => {
+        if (!res.writableEnded) {
+            res.write(JSON.stringify({ done: true, success: results.every(r => r.ok), dir, results }) + '\n');
+            res.end();
+        }
+    };
+    next();
 });
 const ANALYZE_SCRIPT = path.join(ROOT_DIR, 'skills', 'Analyze-ExecutionLeads', 'scripts', 'AnalyzeExecutionLeads.ps1');
 

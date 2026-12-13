@@ -36,6 +36,11 @@
     <button id="enrichBtn" style="background:#7aa2f7; color:#0f1115; border:none; padding:6px 12px; border-radius:4px; font-weight:600; cursor:pointer;">Run enrichments</button>
     <span id="enrichState" style="color:#8b95a7; font-size:12px;"></span>
   </div>
+  <div id="enrichProgressWrap" style="display:none; margin-top:6px;">
+    <div style="height:5px; background:#1a1f2b; border-radius:3px; overflow:hidden;">
+      <div id="enrichProgressBar" style="height:100%; width:0%; background:#7aa2f7; transition:width 0.2s;"></div>
+    </div>
+  </div>
 </header>
 <main id="root"><p class="empty">Loading...</p></main>
 <script>
@@ -162,20 +167,51 @@ function loadFeeds() {
     });
 }
 
-document.getElementById('enrichBtn').addEventListener('click', () => {
+document.getElementById('enrichBtn').addEventListener('click', async () => {
   const btn = document.getElementById('enrichBtn');
   const state = document.getElementById('enrichState');
+  const wrap = document.getElementById('enrichProgressWrap');
+  const bar = document.getElementById('enrichProgressBar');
   btn.disabled = true;
-  state.textContent = 'Running (catalog, handle audit, read surfaces)...';
-  fetch('/api/enrich', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project: projInput.value.trim() })
-  }).then(r => r.json()).then(d => {
-    state.textContent = d.success ? 'Enrichment complete.' : 'Partial: ' + ((d.results || []).filter(r => !r.ok).map(r => r.step).join(', ') || d.error || 'failed');
+  if (wrap) wrap.style.display = 'block';
+  if (bar) bar.style.width = '5%';
+  state.textContent = 'Starting enrichments...';
+  try {
+    const res = await fetch('/api/enrich', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: projInput.value.trim() })
+    });
+    if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder('utf-8');
+    let buf = '';
+    let pct = 5;
+    let finished = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        if (m.status) { state.textContent = m.status; pct = Math.min(88, pct + 7); if (bar) bar.style.width = pct + '%'; }
+        else if (m.step) { pct = Math.min(92, pct + 5); if (bar) bar.style.width = pct + '%'; }
+        else if (m.done) { finished = m; if (bar) bar.style.width = '100%'; }
+      }
+    }
+    if (wrap) wrap.style.display = 'none';
+    state.textContent = finished && finished.success
+      ? 'Enrichment complete.'
+      : 'Partial: ' + (((finished && finished.results) || []).filter(r => !r.ok).map(r => r.step).join(', ') || 'failed');
     loadFeeds();
-  }).catch(e => { state.textContent = 'Failed: ' + e.message; })
-   .finally(() => { btn.disabled = false; });
+  } catch (e) {
+    if (wrap) wrap.style.display = 'none';
+    state.textContent = 'Failed: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 loadFeeds();

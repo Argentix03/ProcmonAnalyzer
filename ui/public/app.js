@@ -69,35 +69,74 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    async function runEnrichStream(project, systemPermissions, onStatus, onProgress) {
+        const res = await fetch('/api/enrich', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project: project, systemPermissions: !!systemPermissions })
+        });
+        if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+        const reader = res.body.getReader();
+        const dec = new TextDecoder('utf-8');
+        let buf = '';
+        let pct = 5;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let idx;
+            while ((idx = buf.indexOf('\n')) >= 0) {
+                const line = buf.slice(0, idx).trim();
+                buf = buf.slice(idx + 1);
+                if (!line) continue;
+                let m;
+                try { m = JSON.parse(line); } catch { continue; }
+                if (m.status) {
+                    if (onStatus) onStatus(m.status);
+                    pct = Math.min(88, pct + 7);
+                    if (onProgress) onProgress(pct);
+                } else if (m.step) {
+                    pct = Math.min(92, pct + 5);
+                    if (onProgress) onProgress(pct);
+                } else if (m.done) {
+                    if (onProgress) onProgress(100);
+                    return m;
+                }
+            }
+        }
+        return null;
+    }
+
     const runEnrichBtn = document.getElementById('runEnrichBtn');
     const enrichStatus = document.getElementById('enrichStatus');
+    const enrichProgressWrap = document.getElementById('enrichProgressWrap');
+    const enrichProgressBar = document.getElementById('enrichProgressBar');
     if (runEnrichBtn) {
         runEnrichBtn.addEventListener('click', async () => {
             const project = (projectSelect && projectSelect.value) ? projectSelect.value : '';
             runEnrichBtn.disabled = true;
-            if (enrichStatus) enrichStatus.textContent = 'Running enrichment (catalog, handle audit, read surfaces, system permissions)...';
+            if (enrichProgressWrap) enrichProgressWrap.style.display = 'block';
+            if (enrichProgressBar) enrichProgressBar.style.width = '5%';
+            if (enrichStatus) enrichStatus.textContent = 'Starting enrichments...';
             try {
-                const res = await fetch('/api/enrich', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ project: project, systemPermissions: true })
-                });
-                const data = await res.json();
-                if (data.success) {
+                const data = await runEnrichStream(project, true,
+                    (s) => { if (enrichStatus) enrichStatus.textContent = s; },
+                    (p) => { if (enrichProgressBar) enrichProgressBar.style.width = p + '%'; });
+                if (enrichProgressWrap) enrichProgressWrap.style.display = 'none';
+                if (data && data.success) {
                     const parts = (data.results || []).map(r => r.step + ' (' + r.seconds + 's)');
                     if (enrichStatus) enrichStatus.textContent = 'Done: ' + parts.join(', ');
                 } else {
-                    const bad = (data.results || []).filter(r => !r.ok).map(r => r.step + ': ' + (r.error || 'failed'));
-                    if (enrichStatus) enrichStatus.textContent = 'Partial: ' + (bad.join('; ') || data.error || 'failed');
+                    const bad = ((data && data.results) || []).filter(r => !r.ok).map(r => r.step + ': ' + (r.error || 'failed'));
+                    if (enrichStatus) enrichStatus.textContent = 'Partial: ' + (bad.join('; ') || 'failed');
                 }
             } catch (e) {
+                if (enrichProgressWrap) enrichProgressWrap.style.display = 'none';
                 if (enrichStatus) enrichStatus.textContent = 'Enrichment failed: ' + e.message;
             } finally {
                 runEnrichBtn.disabled = false;
             }
         });
-    }
-    // ── Misc scans (host-state context): Read Surfaces tab + sidebar shortcut ──
+    }    // ── Misc scans (host-state context): Read Surfaces tab + sidebar shortcut ──
     const miscScanSelect = document.getElementById('miscScanSelect');
     const runMiscScanBtn = document.getElementById('runMiscScanBtn');
     const startMiscScanBtn = document.getElementById('startMiscScanBtn');
@@ -564,7 +603,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function loadReadSurfaces() {
         const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
         if (rsProjectName) rsProjectName.textContent = proj || '(none)';
-        if (rsFrame) rsFrame.src = '/read-surfaces.html' + (proj ? '?project=' + encodeURIComponent(proj) : '');
+        if (rsFrame) rsFrame.src = '/read-surfaces.html?v=2' + (proj ? '&project=' + encodeURIComponent(proj) : '');
     }
 
     const rsRunBtn = document.getElementById('rsRunEnrichBtn');
@@ -572,14 +611,12 @@ document.addEventListener('DOMContentLoaded', () => {
         rsRunBtn.addEventListener('click', async () => {
             const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
             rsRunBtn.disabled = true;
-            if (rsStatus) rsStatus.textContent = 'Running enrichments...';
+            if (rsStatus) rsStatus.textContent = 'Starting enrichments...';
             try {
-                const res = await fetch('/api/enrich', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ project: proj, systemPermissions: true })
-                });
-                const d = await res.json();
-                if (rsStatus) rsStatus.textContent = d.success ? 'Enrichments complete.' : 'Partial: ' + ((d.results || []).filter(r => !r.ok).map(r => r.step).join(', ') || d.error);
+                const d = await runEnrichStream(proj, true, (s) => { if (rsStatus) rsStatus.textContent = s; });
+                if (rsStatus) rsStatus.textContent = (d && d.success)
+                    ? 'Enrichments complete.'
+                    : 'Partial: ' + (((d && d.results) || []).filter(r => !r.ok).map(r => r.step).join(', ') || 'failed');
                 loadReadSurfaces();
             } catch (e) {
                 if (rsStatus) rsStatus.textContent = 'Failed: ' + e.message;
