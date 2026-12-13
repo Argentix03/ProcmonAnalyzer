@@ -729,6 +729,13 @@ app.post('/api/wpp/decode', upload.single('etlFile'), (req, res) => {
         }
     });
 });
+// API: the compact host-state context the cognitive prompt receives (for inspection).
+app.get('/api/host-context', (req, res) => {
+    const project = sanitizeProjectName(String((req.query || {}).project || ''));
+    if (!project) return res.status(400).json({ success: false, error: 'Missing project' });
+    res.json({ success: true, project, context: loadHostContext(project) });
+});
+
 // API: published list prices used by the UI's cost estimate.
 app.get('/api/ai/pricing', (req, res) => {
     res.json({ success: true, unit: 'USD per 1M tokens', pricing: AI_PRICING, note: 'Estimates only; providers change list prices.' });
@@ -775,12 +782,53 @@ app.post('/api/models', async (req, res) => {
     }
 });
 
+// Compact host-state context for the cognitive prompt (never leads on its own).
+function loadHostContext(project) {
+    if (!project) return null;
+    const dir = path.join(PROJECTS_DIR, project);
+    const readJson = (name) => {
+        const fp = path.join(dir, name);
+        if (!fs.existsSync(fp)) return null;
+        try { return JSON.parse(fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; }
+    };
+    const handles = readJson('device_handles.json');
+    const surfaces = readJson('read_surfaces_audit.json');
+    const sys = readJson('system_permissions_audit.json');
+    const catalog = readJson('hid_device_catalog.json');
+    if (!handles && !surfaces && !sys && !catalog) return null;
+
+    const ctx = {};
+    if (handles && Array.isArray(handles.DeviceHandles)) {
+        ctx.deviceHandles = handles.DeviceHandles.slice(0, 20).map(h => ({
+            process: h.ProcessName, pid: h.ProcessId, integrity: h.Integrity,
+            session: h.SessionId, user: h.SessionUser, read: h.ReadAccess,
+            access: h.GrantedAccess, device: h.DeviceKey || h.ObjectName
+        }));
+    }
+    if (surfaces && Array.isArray(surfaces.DirectLeads)) {
+        ctx.readSurfaceLeads = surfaces.DirectLeads.slice(0, 20).map(l => ({
+            severity: l.Severity, primitive: l.ExploitPrimitive, readableFrom: l.ReadableFrom, path: l.Path
+        }));
+    }
+    if (sys && Array.isArray(sys.DirectLeads)) {
+        ctx.systemPermissionLeads = sys.DirectLeads.slice(0, 20).map(l => ({
+            severity: l.Severity, primitive: l.ExploitPrimitive, path: l.Path, principal: l.EffectivePrincipal
+        }));
+    }
+    if (catalog && Array.isArray(catalog.ReadSurfaces)) {
+        ctx.hidMirrorCollections = catalog.ReadSurfaces.filter(e => e.MirrorSignature === true).slice(0, 10).map(e => ({
+            device: e.DeviceKey, usage: String(e.UsagePage) + '/' + String(e.Usage), canRead: e.CanRead
+        }));
+    }
+    return ctx;
+}
 app.post('/api/analyze-stream', async (req, res) => {
     const provider = resolveProvider(req.body.provider);
     const apiKey = providerKey(provider, req.body.apiKey);
-    const { modelId, queue } = req.body;
+    const { modelId, queue, project } = req.body;
     if (!apiKey) return res.status(401).json({ error: "Missing API Key" });
     if (!queue || !Array.isArray(queue)) return res.status(400).json({ error: "Invalid queue array" });
+    const hostContext = loadHostContext(sanitizeProjectName(String(project || '')));
 
     // Setup Server-Sent Events
     res.setHeader('Content-Type', 'text/event-stream');
@@ -816,7 +864,7 @@ CRITICAL INSTRUCTIONS:
 5. IMPERSONATION & SQOS CONTEXT: Use 'Impersonating', 'EffectivePrincipal', 'SqosLevel', 'Operation', 'OperationDirection', and 'Detail' to justify your verdict.
 6. PRESERVE SCHEMA: Keep every input field intact (especially 'OrigIdx' and 'Path') and update 'Hint' (and 'DetailedReason' if present) with your analysis.
 
-Input JSON:
+${hostContext ? 'HOST-STATE CONTEXT (context only - correlate with the leads, never invent a lead from it):' + '\n' + JSON.stringify(hostContext) + '\n\n' : ''}Input JSON:
 ${JSON.stringify(chunk)}
 
 Return a raw JSON array of objects with the exact same fields as input, replacing 'Hint' with your advanced deductive analysis. Do NOT use markdown codeblock wrappers (\`\`\`json). Return STRICTLY JSON.`;

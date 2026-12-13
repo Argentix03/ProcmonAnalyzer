@@ -213,6 +213,16 @@ $state = [ordered]@{
     Leads             = @()
 }
 
+function Read-JsonFile([string]$dir, [string]$name) {
+    $fp = Join-Path $dir $name
+    if (-not (Test-Path $fp)) { return $null }
+    try { return Get-Content $fp -Raw | ConvertFrom-Json } catch { return $null }
+}
+$ctxHandles  = Read-JsonFile $projectRoot 'device_handles.json'
+$ctxSurfaces = Read-JsonFile $projectRoot 'read_surfaces_audit.json'
+$ctxSys      = Read-JsonFile $projectRoot 'system_permissions_audit.json'
+$ctxCatalog  = Read-JsonFile $projectRoot 'hid_device_catalog.json'
+
 $idx = 0
 foreach ($lead in $filtered) {
     $idx++
@@ -270,6 +280,36 @@ foreach ($lead in $filtered) {
         GuiDriver          = $GuiDriver
         Status             = 'staged'
     }
+
+    # Host-state context: the read-surface / device-handle / subsystem DACL evidence that
+    # relates to this lead. Reference only - the research agent must still verify it.
+    $leadKey = ''
+    if ($lead.DeviceKey) { $leadKey = [string]$lead.DeviceKey }
+    elseif ([string]$lead.Path -match '(?i)(VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(?:&MI_[0-9A-F]{2})?(?:&COL[0-9A-F]{2})?)') { $leadKey = $matches[1].ToUpperInvariant() }
+
+    $hostCtx = [ordered]@{
+        GeneratedUtc           = (Get-Date).ToUniversalTime().ToString('o')
+        LeadPath               = [string]$lead.Path
+        DeviceKey              = $leadKey
+        DeviceHandles          = @()
+        HidCollection          = $null
+        ReadSurfaceLeads       = @()
+        SystemPermissionLeads  = @()
+    }
+    if ($leadKey -and $ctxHandles) {
+        $hostCtx.DeviceHandles = @($ctxHandles.DeviceHandles | Where-Object { [string]$_.DeviceKey -eq $leadKey } | Select-Object -First 20)
+    }
+    if ($leadKey -and $ctxCatalog) {
+        $hostCtx.HidCollection = @($ctxCatalog.ReadSurfaces | Where-Object { [string]$_.DeviceKey -eq $leadKey } | Select-Object -First 1)
+    }
+    if ($ctxSurfaces) {
+        $hostCtx.ReadSurfaceLeads = @($ctxSurfaces.DirectLeads | Where-Object { [string]$_.Path -eq [string]$lead.Path } | Select-Object -First 10)
+    }
+    if ($ctxSys) {
+        $hostCtx.SystemPermissionLeads = @($ctxSys.DirectLeads | Where-Object { [string]$_.Path -eq [string]$lead.Path } | Select-Object -First 10)
+    }
+    $hostCtx | ConvertTo-Json -Depth 6 | Out-File (Join-Path $leadDir 'host_context.json') -Encoding UTF8
+    $manifest.HostContextFile = 'host_context.json'
 
     $manifestPath = Join-Path $leadDir 'manifest.json'
     $manifest | ConvertTo-Json -Depth 7 | Out-File $manifestPath -Encoding UTF8

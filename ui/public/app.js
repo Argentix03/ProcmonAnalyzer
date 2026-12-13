@@ -1448,6 +1448,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ 
                     provider: aiProvider,
+                    project: (projectSelect && projectSelect.value) ? projectSelect.value : '',
                     apiKey: savedApiKey, 
                     modelId: document.getElementById('modelSelect').value,
                     queue: aiAnalysisQueue 

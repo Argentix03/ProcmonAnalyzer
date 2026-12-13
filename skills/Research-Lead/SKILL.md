@@ -117,7 +117,8 @@ Execution_Lead_1\
   Restore_Lead1.ps1
   Evidence_Lead1.txt
   proof_capture.pcapng        # or screenshot, hash string, etc.
-  manifest.json               # lead-record copy + chosen prompt id + snapshot ref
+  manifest.json               # lead-record copy + chosen prompt id + snapshot ref + HostContextFile
+host_context.json           # read-surface / device-handle / subsystem-DACL evidence related to this lead
 Execution_Lead_2\
   VERDICT_NOT_EXPLOITABLE_Lead2.txt
   ...
