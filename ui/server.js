@@ -783,7 +783,7 @@ app.post('/api/models', async (req, res) => {
 });
 
 // Compact host-state context for the cognitive prompt (never leads on its own).
-function loadHostContext(project) {
+function loadHostContext(project, full) {
     if (!project) return null;
     const dir = path.join(PROJECTS_DIR, project);
     const readJson = (name) => {
@@ -799,36 +799,92 @@ function loadHostContext(project) {
 
     const ctx = {};
     if (handles && Array.isArray(handles.DeviceHandles)) {
-        ctx.deviceHandles = handles.DeviceHandles.slice(0, 20).map(h => ({
+        ctx.deviceHandles = handles.DeviceHandles.slice(0, full ? 2000 : 20).map(h => ({
             process: h.ProcessName, pid: h.ProcessId, integrity: h.Integrity,
             session: h.SessionId, user: h.SessionUser, read: h.ReadAccess,
             access: h.GrantedAccess, device: h.DeviceKey || h.ObjectName
         }));
     }
     if (surfaces && Array.isArray(surfaces.DirectLeads)) {
-        ctx.readSurfaceLeads = surfaces.DirectLeads.slice(0, 20).map(l => ({
+        ctx.readSurfaceLeads = surfaces.DirectLeads.slice(0, full ? 2000 : 20).map(l => ({
             severity: l.Severity, primitive: l.ExploitPrimitive, readableFrom: l.ReadableFrom, path: l.Path
         }));
     }
     if (sys && Array.isArray(sys.DirectLeads)) {
-        ctx.systemPermissionLeads = sys.DirectLeads.slice(0, 20).map(l => ({
+        ctx.systemPermissionLeads = sys.DirectLeads.slice(0, full ? 2000 : 20).map(l => ({
             severity: l.Severity, primitive: l.ExploitPrimitive, path: l.Path, principal: l.EffectivePrincipal
         }));
     }
     if (catalog && Array.isArray(catalog.ReadSurfaces)) {
-        ctx.hidMirrorCollections = catalog.ReadSurfaces.filter(e => e.MirrorSignature === true).slice(0, 10).map(e => ({
+        ctx.hidMirrorCollections = catalog.ReadSurfaces.filter(e => e.MirrorSignature === true).slice(0, full ? 2000 : 10).map(e => ({
             device: e.DeviceKey, usage: String(e.UsagePage) + '/' + String(e.Usage), canRead: e.CanRead
         }));
     }
     return ctx;
 }
+
+// Single source of truth for the cognitive prompt (used by both the analysis and the preview).
+function buildPrompt(chunk, hostContextText) {
+    return `You are a skeptical, elite Security Researcher analyzing Sysinternals Procmon / ETW telemetry (rev 3.3 schema).
+You are hunting for Local Privilege Escalation (LPE), UAC Bypasses, Admin-to-SYSTEM escalations, DLL/COM Hijacking, oplock arbitrary-write primitives, and NTLM coercion vectors.
+
+CRITICAL INSTRUCTIONS:
+1. BE CREATIVE BUT SKEPTICAL: Think like a Red Teamer and a Security Researcher. Consider all execution vectors (DLL sideloading, oplock + NTFS junction arbitrary write, REG_LINK redirection, COM hijacking, environment variable hijacking, scheduled tasks, coerced authentication). Do NOT simply assume every interaction is a vulnerability.
+2. CALL OUT FALSE POSITIVES: High-privileged processes (e.g. MsMpEng.exe, SearchIndexer.exe, svchost.exe) routinely map or read user files purely for scanning, indexing, or telemetry. Check 'FilterReason' (e.g. 'PagingIO_or_KernelAttribution', 'OpenReparsePoint_AlwaysSet', 'OpenLink_AlwaysSet', 'BenignReaderOnly', 'Same_Level', 'PrivilegedActor_NoRuleMatched', 'PersistenceBinary_NoPrivilegedConsumer') and 'OpenReparsePoint'/'AllOpenReparsePoint'/'OpenLink'/'AllOpenLink'. If it looks like a benign operation or a typical AV scan, explicitly declare it a False Positive and explain why.
+3. PERSPECTIVE & INTEGRITY RULES: Evaluate 'WritableFrom' ('LowPriv', 'MediumILAdmin', 'HighILAdmin'), 'IntegrityLabel', 'Integrity' / 'HighestIntegrity', and 'EffectivePrincipal'.
+   - 'LowPriv' writable + 'High'/'System' consumer = LPE candidate.
+   - 'MediumILAdmin' writable + 'High' auto-elevating consumer = UAC Bypass candidate.
+   - 'HighILAdmin' writable + 'System' consumer = Admin-to-SYSTEM candidate (NOT a low-priv LPE).
+   - If the consumer Integrity is 'Low', 'Medium', 'Medium Plus', or 'AppContainer' and no privileged actor is involved, state clearly that it is NOT a standalone LPE (unless it is a latent persistence binary that a privileged service/task later loads).
+4. PROVIDE A CONFIDENCE VERDICT: Prefix your analysis string ('Hint' or 'DetailedReason') with an explicit confidence verdict tag: "[VERDICT: HIGH CONFIDENCE LPE]", "[VERDICT: HIGH CONFIDENCE HIJACKING]", "[VERDICT: LIKELY FALSE POSITIVE]", or "[VERDICT: AMBIGUOUS - NEEDS REVERSING]".
+5. IMPERSONATION & SQOS CONTEXT: Use 'Impersonating', 'EffectivePrincipal', 'SqosLevel', 'Operation', 'OperationDirection', and 'Detail' to justify your verdict.
+6. PRESERVE SCHEMA: Keep every input field intact (especially 'OrigIdx' and 'Path') and update 'Hint' (and 'DetailedReason' if present) with your analysis.
+
+${hostContextText}Input JSON:
+${JSON.stringify(chunk)}
+
+Return a raw JSON array of objects with the exact same fields as input, replacing 'Hint' with your advanced deductive analysis. Do NOT use markdown codeblock wrappers (\`\`\`json). Return STRICTLY JSON.`;
+}
+// API: build the exact prompt a request would send, for the confirmation modal.
+app.post('/api/preview-prompt', (req, res) => {
+    try {
+        const queue = req.body.queue;
+        if (!Array.isArray(queue) || queue.length === 0) return res.status(400).json({ success: false, error: 'Invalid queue' });
+        const project = sanitizeProjectName(String(req.body.project || ''));
+        const mode = String(req.body.contextMode || 'compact') === 'full' ? 'full' : 'compact';
+        const chunk = queue.slice(0, 150);
+        const toText = (ctx) => ctx
+            ? 'HOST-STATE CONTEXT (context only - correlate with the leads, never invent a lead from it):\n' + JSON.stringify(ctx)
+            : '';
+        const compactPrompt = buildPrompt(chunk, toText(loadHostContext(project, false)));
+        const fullPrompt = buildPrompt(chunk, toText(loadHostContext(project, true)));
+        const prompt = mode === 'full' ? fullPrompt : compactPrompt;
+        const LIMIT_CHARS = 400000;
+        res.json({
+            success: true,
+            mode,
+            prompt,
+            chars: prompt.length,
+            approxTokens: Math.ceil(prompt.length / 4),
+            chunkSize: chunk.length,
+            compact: { chars: compactPrompt.length, approxTokens: Math.ceil(compactPrompt.length / 4) },
+            full: { chars: fullPrompt.length, approxTokens: Math.ceil(fullPrompt.length / 4), tooLarge: fullPrompt.length > LIMIT_CHARS }
+        });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
 app.post('/api/analyze-stream', async (req, res) => {
     const provider = resolveProvider(req.body.provider);
     const apiKey = providerKey(provider, req.body.apiKey);
     const { modelId, queue, project } = req.body;
     if (!apiKey) return res.status(401).json({ error: "Missing API Key" });
     if (!queue || !Array.isArray(queue)) return res.status(400).json({ error: "Invalid queue array" });
-    const hostContext = loadHostContext(sanitizeProjectName(String(project || '')));
+    const contextMode = String(req.body.contextMode || 'compact') === 'full' ? 'full' : 'compact';
+    const hostContext = loadHostContext(sanitizeProjectName(String(project || '')), contextMode === 'full');
+    const hostContextText = hostContext
+        ? 'HOST-STATE CONTEXT (context only - correlate with the leads, never invent a lead from it):\n' + JSON.stringify(hostContext)
+        : '';
 
     // Setup Server-Sent Events
     res.setHeader('Content-Type', 'text/event-stream');
@@ -849,25 +905,7 @@ app.post('/api/analyze-stream', async (req, res) => {
         for (let i = 0; i < queue.length; i += chunkSize) {
             const chunk = queue.slice(i, i + chunkSize);
 
-            const prompt = `You are a skeptical, elite Security Researcher analyzing Sysinternals Procmon / ETW telemetry (rev 3.3 schema).
-You are hunting for Local Privilege Escalation (LPE), UAC Bypasses, Admin-to-SYSTEM escalations, DLL/COM Hijacking, oplock arbitrary-write primitives, and NTLM coercion vectors.
-
-CRITICAL INSTRUCTIONS:
-1. BE CREATIVE BUT SKEPTICAL: Think like a Red Teamer and a Security Researcher. Consider all execution vectors (DLL sideloading, oplock + NTFS junction arbitrary write, REG_LINK redirection, COM hijacking, environment variable hijacking, scheduled tasks, coerced authentication). Do NOT simply assume every interaction is a vulnerability.
-2. CALL OUT FALSE POSITIVES: High-privileged processes (e.g. MsMpEng.exe, SearchIndexer.exe, svchost.exe) routinely map or read user files purely for scanning, indexing, or telemetry. Check 'FilterReason' (e.g. 'PagingIO_or_KernelAttribution', 'OpenReparsePoint_AlwaysSet', 'OpenLink_AlwaysSet', 'BenignReaderOnly', 'Same_Level', 'PrivilegedActor_NoRuleMatched', 'PersistenceBinary_NoPrivilegedConsumer') and 'OpenReparsePoint'/'AllOpenReparsePoint'/'OpenLink'/'AllOpenLink'. If it looks like a benign operation or a typical AV scan, explicitly declare it a False Positive and explain why.
-3. PERSPECTIVE & INTEGRITY RULES: Evaluate 'WritableFrom' ('LowPriv', 'MediumILAdmin', 'HighILAdmin'), 'IntegrityLabel', 'Integrity' / 'HighestIntegrity', and 'EffectivePrincipal'.
-   - 'LowPriv' writable + 'High'/'System' consumer = LPE candidate.
-   - 'MediumILAdmin' writable + 'High' auto-elevating consumer = UAC Bypass candidate.
-   - 'HighILAdmin' writable + 'System' consumer = Admin-to-SYSTEM candidate (NOT a low-priv LPE).
-   - If the consumer Integrity is 'Low', 'Medium', 'Medium Plus', or 'AppContainer' and no privileged actor is involved, state clearly that it is NOT a standalone LPE (unless it is a latent persistence binary that a privileged service/task later loads).
-4. PROVIDE A CONFIDENCE VERDICT: Prefix your analysis string ('Hint' or 'DetailedReason') with an explicit confidence verdict tag: "[VERDICT: HIGH CONFIDENCE LPE]", "[VERDICT: HIGH CONFIDENCE HIJACKING]", "[VERDICT: LIKELY FALSE POSITIVE]", or "[VERDICT: AMBIGUOUS - NEEDS REVERSING]".
-5. IMPERSONATION & SQOS CONTEXT: Use 'Impersonating', 'EffectivePrincipal', 'SqosLevel', 'Operation', 'OperationDirection', and 'Detail' to justify your verdict.
-6. PRESERVE SCHEMA: Keep every input field intact (especially 'OrigIdx' and 'Path') and update 'Hint' (and 'DetailedReason' if present) with your analysis.
-
-${hostContext ? 'HOST-STATE CONTEXT (context only - correlate with the leads, never invent a lead from it):' + '\n' + JSON.stringify(hostContext) + '\n\n' : ''}Input JSON:
-${JSON.stringify(chunk)}
-
-Return a raw JSON array of objects with the exact same fields as input, replacing 'Hint' with your advanced deductive analysis. Do NOT use markdown codeblock wrappers (\`\`\`json). Return STRICTLY JSON.`;
+            const prompt = buildPrompt(chunk, hostContextText);
 
             let retries = 0;
             let success = false;

@@ -1089,6 +1089,50 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // AI STREAMING ORCHESTRATION
     let aiAnalysisQueue = [];
+    // Prompt preview + host-context mode for the confirmation modal.
+    const promptPreviewEl = document.getElementById('promptPreview');
+    const promptMetaEl = document.getElementById('promptMeta');
+    const ctxFullNoteEl = document.getElementById('ctxFullNote');
+    let promptPreviewTokens = 0;
+
+    function getCtxMode() {
+        const el = document.querySelector('input[name="ctxMode"]:checked');
+        return el ? el.value : 'compact';
+    }
+
+    async function loadPromptPreview() {
+        if (!aiAnalysisQueue || !aiAnalysisQueue.length) return;
+        const mode = getCtxMode();
+        if (promptMetaEl) promptMetaEl.textContent = 'building...';
+        try {
+            const res = await fetch('/api/preview-prompt', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    queue: aiAnalysisQueue,
+                    project: (projectSelect && projectSelect.value) ? projectSelect.value : '',
+
+                    contextMode: mode
+                })
+            });
+            const d = await res.json();
+            if (!d.success) { if (promptMetaEl) promptMetaEl.textContent = 'preview failed'; return; }
+            if (promptPreviewEl) promptPreviewEl.textContent = d.prompt;
+            if (promptMetaEl) promptMetaEl.textContent = '(' + d.chars.toLocaleString() + ' chars, ~' + d.approxTokens.toLocaleString() + ' tokens, ' + d.chunkSize + ' item(s))';
+            if (warnTokens) warnTokens.textContent = '~ ' + d.approxTokens.toLocaleString();
+            promptPreviewTokens = d.approxTokens;
+            if (ctxFullNoteEl) {
+                ctxFullNoteEl.textContent = d.full.tooLarge
+                    ? '(full ~' + d.full.approxTokens.toLocaleString() + ' tokens - too large, compact recommended)'
+                    : '(full ~' + d.full.approxTokens.toLocaleString() + ' tokens)';
+            }
+        } catch (e) {
+            if (promptMetaEl) promptMetaEl.textContent = 'preview failed: ' + e.message;
+        }
+    }
+
+    document.querySelectorAll('input[name="ctxMode"]').forEach(r => {
+        r.addEventListener('change', () => loadPromptPreview());
+    });
 
     triggerAIBtn.addEventListener('click', () => {
         if (!savedApiKey) {
@@ -1109,6 +1153,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const estTokens = count * 140;
             document.getElementById('warnTokens').textContent = "~ " + estTokens.toLocaleString();
             document.getElementById('tokenWarnModal').classList.remove('hidden');
+            loadPromptPreview();
         }
     });
 
@@ -1129,6 +1174,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('warnCount').textContent = "1";
             document.getElementById('warnTokens').textContent = "~ 140";
             document.getElementById('tokenWarnModal').classList.remove('hidden');
+            loadPromptPreview();
         }
     });
 
@@ -1449,6 +1495,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({ 
                     provider: aiProvider,
                     project: (projectSelect && projectSelect.value) ? projectSelect.value : '',
+                    contextMode: getCtxMode(),
                     apiKey: savedApiKey, 
                     modelId: document.getElementById('modelSelect').value,
                     queue: aiAnalysisQueue 
