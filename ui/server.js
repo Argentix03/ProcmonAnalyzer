@@ -300,6 +300,17 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
                 console.error('[ReadSurfacesEnrich] failed:', e.message);
             }
 
+            // Subsystem DACL enrichment (WMI/COM/service/task/process SDs) - the analyzer
+            // auto-detects system_permissions_audit.json next to the feed.
+            res.write(JSON.stringify({ status: "streaming", message: "Subsystem DACL enrichment..." }) + "\n");
+            try {
+                execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ENRICH_SCRIPTS.systemPermissions,
+                    '-OutputPath', path.join(projPath, 'system_permissions_audit.json'), '-SkipWmi', '-Silent'], { cwd: ROOT_DIR, timeout: 180000, windowsHide: true });
+                res.write(JSON.stringify({ status: "streaming", message: "Subsystem DACL enrichment complete." }) + "\n");
+            } catch (e) {
+                console.error('[SystemPermissionsEnrich] failed:', e.message);
+            }
+
             res.write(JSON.stringify({ status: "streaming", message: "Initializing Heuristic Analyzer..." }) + "\n");
             // 3. Run Analyzer on the newly generated writable_paths.json (+ handle audit)
             const writableJson = path.join(projPath, 'writable_paths.json');
@@ -540,7 +551,7 @@ app.get('/api/misc-scans', (req, res) => {
         const reg = JSON.parse(fs.readFileSync(MISC_SCAN_REGISTRY, 'utf8').replace(/^\uFEFF/, ''));
         const scans = (reg.scans || []).map(s => ({
             id: s.id, title: s.title, description: s.description,
-            requiredPrivilege: s.requiredPrivilege, mutating: !!s.mutating
+            requiredPrivilege: s.requiredPrivilege, classification: s.classification || 'scan', autoOnUpload: !!s.autoOnUpload, mutating: !!s.mutating
         }));
         res.json({ success: true, scans });
     } catch (e) {
@@ -549,29 +560,98 @@ app.get('/api/misc-scans', (req, res) => {
 });
 
 // API: run one scan through the dispatcher into <project>/misc_scans (or the repo root).
+// Turn a scan's JSON into a small table the UI can render (max 50 rows).
+function summarizeScanOutput(filePath) {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    let data;
+    try { data = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; }
+
+    if (Array.isArray(data.DeviceHandles)) {
+        return {
+            kind: 'device-handles',
+            columns: ['Process', 'Integrity', 'Session', 'Read', 'Device'],
+            rows: data.DeviceHandles.slice(0, 50).map(h => [
+                h.ProcessName + ' (' + h.ProcessId + ')',
+                h.Integrity,
+                (h.SessionId === undefined ? '' : h.SessionId) + (h.SameSessionAsConsole === true ? ' (console)' : (h.SameSessionAsConsole === false ? ' (cross)' : '')),
+                h.ReadAccess ? 'yes' : 'no',
+                h.DeviceKey || h.ObjectName
+            ])
+        };
+    }
+    if (Array.isArray(data.ReadSurfaces) && data.ReadSurfaces.length && data.ReadSurfaces[0].DeviceKey !== undefined) {
+        return {
+            kind: 'hid-catalog',
+            columns: ['Device', 'Usage', 'Class', 'Mirror', 'Can read'],
+            rows: data.ReadSurfaces.slice(0, 50).map(e => [
+                e.DeviceKey, String(e.UsagePage) + '/' + String(e.Usage), e.TlcClass || '', e.MirrorSignature ? 'yes' : 'no', e.CanRead ? 'yes' : 'no'
+            ])
+        };
+    }
+    if (Array.isArray(data.DirectLeads)) {
+        return {
+            kind: 'leads',
+            columns: ['Severity', 'Primitive', 'Class / Path'],
+            rows: data.DirectLeads.slice(0, 50).map(l => [l.Severity, l.ExploitPrimitive, l.SecretClass || l.Path || ''])
+        };
+    }
+    if (Array.isArray(data.ReadSurfaces)) {
+        return {
+            kind: 'read-surfaces',
+            columns: ['Kind', 'Class', 'Readable from', 'Path'],
+            rows: data.ReadSurfaces.slice(0, 50).map(e => [e.SurfaceKind || '', e.SecretClass || '', e.ReadableFrom || '', e.Path || ''])
+        };
+    }
+    return null;
+}
+
+// API: run one scan through the dispatcher, streaming progress and returning a table summary.
 app.post('/api/misc-scans/run', (req, res) => {
-    try {
-        const id = String((req.body || {}).id || '');
-        if (!id) return res.status(400).json({ success: false, error: 'Missing scan id' });
-        const project = sanitizeProjectName(String((req.body || {}).project || ''));
-        const outDir = project ? path.join(PROJECTS_DIR, project, 'misc_scans') : path.join(ROOT_DIR, 'misc_scans');
-        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', MISC_SCAN_SCRIPT,
-            '-Scan', id, '-OutputDirectory', outDir, '-Quiet'];
-        execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 300000, windowsHide: true });
+    const id = String((req.body || {}).id || '');
+    if (!id) return res.status(400).json({ success: false, error: 'Missing scan id' });
+    const project = sanitizeProjectName(String((req.body || {}).project || ''));
+    const outDir = project ? path.join(PROJECTS_DIR, project, 'misc_scans') : path.join(ROOT_DIR, 'misc_scans');
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', MISC_SCAN_SCRIPT,
+        '-Scan', id, '-OutputDirectory', outDir];
+
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders();
+    res.write(JSON.stringify({ status: 'Starting ' + id + '...' }) + '\n');
+
+    const child = spawn('powershell.exe', args, { cwd: ROOT_DIR });
+    let buf = '';
+    child.stdout.on('data', (data) => {
+        buf += data.toString();
+        const lines = buf.split('\n');
+        buf = lines.pop();
+        for (const line of lines) {
+            const t = line.trim();
+            if (/^\[[*+!]\]/.test(t)) { res.write(JSON.stringify({ status: t.replace(/^\[[*+!]\]\s*/, '') }) + '\n'); }
+        }
+    });
+    child.stderr.on('data', () => {});
+    child.on('error', (e) => { if (!res.writableEnded) { res.write(JSON.stringify({ done: true, success: false, error: e.message }) + '\n'); res.end(); } });
+    child.on('close', (code) => {
         let meta = null;
+        let summary = null;
         const scanRoot = path.join(outDir, id);
         if (fs.existsSync(scanRoot)) {
             const runs = fs.readdirSync(scanRoot).sort();
             const newest = runs[runs.length - 1];
             if (newest) {
-                const metaPath = path.join(scanRoot, newest, 'scan.meta.json');
-                if (fs.existsSync(metaPath)) meta = JSON.parse(fs.readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, ''));
+                const runDir = path.join(scanRoot, newest);
+                const metaPath = path.join(runDir, 'scan.meta.json');
+                if (fs.existsSync(metaPath)) { try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, '')); } catch { } }
+                const outPath = path.join(runDir, id + '.json');
+                summary = summarizeScanOutput(outPath);
             }
         }
-        res.json({ success: true, id, outputDirectory: outDir, meta });
-    } catch (e) {
-        res.status(500).json({ success: false, error: e.message });
-    }
+        if (!res.writableEnded) {
+            res.write(JSON.stringify({ done: true, success: code === 0, meta, summary }) + '\n');
+            res.end();
+        }
+    });
 });
 const WPP_DECODER_SCRIPT = path.join(ROOT_DIR, 'skills', 'Decode-HidWpp', 'scripts', 'Decode-HidWppTrace.ps1');
 

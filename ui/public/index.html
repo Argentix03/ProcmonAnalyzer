@@ -79,6 +79,9 @@
                     Run Read-Surface Point-in-Time Enrichments
                 </button>
                 <div id="enrichStatus" style="font-size:0.72rem; color:var(--text-muted); margin-top:6px;"></div>
+                <button type="button" id="sidebarMiscScanBtn" style="width: 100%; margin-top: 8px; background: transparent; color: var(--text-main); border: 1px solid var(--border); padding: 8px; border-radius: 6px; font-weight: 600; cursor: pointer;">
+                    Run Misc Scan
+                </button>
             </div>
 
 
@@ -143,7 +146,7 @@
                 </button>
                 <button class="tab" data-target="readSurfacesPanel" id="readSurfacesTabBtn">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="vertical-align:middle; margin-right:5px;"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
-                    Read Surfaces
+                    Read Surfaces &amp; Misc
                 </button>                <button class="tab" data-target="analyticsPanel" id="analyticsTabBtn">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="vertical-align:middle; margin-right:5px;"><rect x="3" y="12" width="4" height="9"/><rect x="10" y="6" width="4" height="15"/><rect x="17" y="2" width="4" height="19"/></svg>
                     Analytics
@@ -266,6 +269,12 @@
                     <button id="startMiscScanBtn" style="display:none; background:var(--accent); color:#fff; border:none; padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Start scan</button>
                     <span id="miscScanStatus" style="font-size:0.75rem; color:var(--text-muted);"></span>
                 </div>
+                <div id="miscProgressWrap" style="display:none; margin-bottom:8px;">
+                    <div style="height:6px; background:#1a1f2b; border-radius:3px; overflow:hidden;">
+                        <div id="miscProgressBar" style="height:100%; width:0%; background:var(--accent); transition:width 0.2s;"></div>
+                    </div>
+                </div>
+                <div id="miscResults" style="display:none; max-height:260px; overflow:auto; margin-bottom:8px;"></div>
                 <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
                     <input type="file" id="wppEtlInput" accept=".etl" style="font-size:0.78rem; color:var(--text-muted);">
                     <button id="wppDecodeBtn" style="background:transparent; color:var(--text-main); border:1px solid var(--border); padding:6px 12px; border-radius:4px; font-size:0.78rem; cursor:pointer;">Decode ETL</button>

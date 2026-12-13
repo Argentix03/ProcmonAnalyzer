@@ -8,6 +8,8 @@
       "description": "Scans well-known credential-bearing files and registry locations, classifies secret shapes, and records which SIDs can read them. Structural markers only; values are redacted.",
       "script": "skills/Enrich-ReadSurfaces/scripts/EnrichReadSurfaces.ps1",
       "requiredPrivilege": "user",
+      "classification": "enrichment",
+      "autoOnUpload": true,
       "mutating": false,
       "outputArg": "-OutputPath",
       "additionalArgs": []
@@ -18,6 +20,8 @@
       "description": "Enumerates present HID collections, reads report-descriptor caps on zero-access handles, probes the access matrix empirically, and classifies key-state mirrors. Never reads reports.",
       "script": "skills/Enrich-ReadSurfaces/scripts/Probe-HidSurface.ps1",
       "requiredPrivilege": "user",
+      "classification": "enrichment",
+      "autoOnUpload": true,
       "mutating": false,
       "outputArg": "-OutputPath",
       "additionalArgs": []
@@ -28,6 +32,8 @@
       "description": "Walks the system handle table, maps PDO names to catalog DeviceKeys, and reports the owning PID, integrity and granted access. Full coverage needs elevation.",
       "script": "skills/Enrich-ReadSurfaces/scripts/Get-DeviceHandleOwners.ps1",
       "requiredPrivilege": "admin",
+      "classification": "enrichment",
+      "autoOnUpload": true,
       "mutating": false,
       "outputArg": "-OutputPath",
       "additionalArgs": []
@@ -38,6 +44,8 @@
       "description": "Audits privileged subsystem security descriptors and leaked privileged handles. Read-only; no writes, no service changes.",
       "script": "skills/Enrich-SystemPermissions/scripts/EnrichSystemPermissions.ps1",
       "requiredPrivilege": "admin",
+      "classification": "enrichment",
+      "autoOnUpload": true,
       "mutating": false,
       "outputArg": "-OutputPath",
       "additionalArgs": [ "-SkipWmi" ]

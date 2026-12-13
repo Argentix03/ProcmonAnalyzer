@@ -36,7 +36,13 @@ misc_scans/
 Exit codes: `0` all requested scans completed, `1` one or more failed/were refused, `2` registry
 missing. `misc_scans/` is gitignored.
 
-## Contract
+## Enrichment vs context
+
+All four registered scans are **enrichment-class**: they produce artifacts the analyzer can consume
+(`device_handles.json`, `hid_device_catalog.json`, `read_surfaces_audit.json`,
+`system_permissions_audit.json`). They also run automatically in the UI upload pipeline; the
+dispatcher is for re-running them on demand or on another host. Classification and the automatic
+flag live in `scans.json` (`classification`, `autoOnUpload`) and are surfaced in the UI badges.
 
 A scan must:
 

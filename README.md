@@ -63,7 +63,7 @@ What the UI does on your behalf:
 
 For HID WPP research use `-HidOnly` (only hidclass/hidusb, small ETL; `-Stop` auto-decodes) or `-IncludeHidWpp` alongside the normal providers. Decode any WPP ETL with `skills/Decode-HidWpp/scripts/Decode-HidWppTrace.ps1 -EtlPath <etl>` (symbol server -> tracepdb -> tracefmt), or upload it in the UI's Read Surfaces tab (`Decode ETL`), which streams each step ("Downloading public symbols…", "Generating TMFs…").
 
-The device-handle audit and read-surface enrichment run **automatically** before the analyzer when a trace is uploaded; WPP is separate device-state context, not part of the lead pipeline.
+The device-handle audit, HID catalog, credential scan and **subsystem DACL enrichment** (service/task/DCOM/WMI/process SDs) all run **automatically** before the analyzer when a trace is uploaded. The Read Surfaces & Misc tab can re-run any of them on demand (progress bar + results table), and WPP decode is separate device-state context, not part of the lead pipeline.
 
 ## Tests
 

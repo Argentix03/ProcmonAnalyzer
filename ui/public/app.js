@@ -97,11 +97,40 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
-    // ── Misc scans (opt-in host-state context) - inside the Read Surfaces tab ──
+    // ── Misc scans (host-state context): Read Surfaces tab + sidebar shortcut ──
     const miscScanSelect = document.getElementById('miscScanSelect');
     const runMiscScanBtn = document.getElementById('runMiscScanBtn');
     const startMiscScanBtn = document.getElementById('startMiscScanBtn');
     const miscScanStatus = document.getElementById('miscScanStatus');
+    const miscProgressWrap = document.getElementById('miscProgressWrap');
+    const miscProgressBar = document.getElementById('miscProgressBar');
+    const miscResults = document.getElementById('miscResults');
+    const sidebarMiscScanBtn = document.getElementById('sidebarMiscScanBtn');
+
+    function showMiscMenu() {
+        if (!miscScanSelect || !startMiscScanBtn) return;
+        miscScanSelect.style.display = 'inline-block';
+        startMiscScanBtn.style.display = 'inline-block';
+        miscScanSelect.focus();
+    }
+
+    function setMiscProgress(pct, visible) {
+        if (miscProgressWrap) miscProgressWrap.style.display = visible ? 'block' : 'none';
+        if (miscProgressBar) miscProgressBar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    }
+
+    function renderMiscTable(summary) {
+        if (!miscResults) return;
+        if (!summary || !summary.rows || !summary.rows.length) {
+            miscResults.style.display = 'none';
+            return;
+        }
+        const head = '<tr>' + summary.columns.map(c => '<th style="position:sticky;top:0;background:#121722;text-align:left;padding:4px 8px;font-size:0.72rem;">' + escapeHtml(c) + '</th>').join('') + '</tr>';
+        const body = summary.rows.map(r => '<tr>' + r.map(v => '<td style="padding:4px 8px;border-top:1px solid var(--border);font-size:0.72rem;">' + escapeHtml(String(v === undefined || v === null ? '' : v)) + '</td>').join('') + '</tr>').join('');
+        miscResults.innerHTML = '<div style="font-size:0.72rem;color:var(--text-muted);padding:0 0 4px 0;">' + escapeHtml(summary.kind || 'results') + ' (' + summary.rows.length + ' row(s))</div>' +
+            '<table style="width:100%;border-collapse:collapse;">' + head + body + '</table>';
+        miscResults.style.display = 'block';
+    }
 
     if (miscScanSelect) {
         fetch('/api/misc-scans').then(r => r.json()).then(d => {
@@ -110,7 +139,8 @@ document.addEventListener('DOMContentLoaded', () => {
             d.scans.forEach(s => {
                 const opt = document.createElement('option');
                 opt.value = s.id;
-                opt.textContent = s.title + ' [' + s.requiredPrivilege + ']';
+                const badge = s.autoOnUpload ? 'auto on upload' : (s.classification === 'enrichment' ? 'on demand' : 'scan');
+                opt.textContent = s.title + ' [' + badge + ', ' + s.requiredPrivilege + ']';
                 miscScanSelect.appendChild(opt);
             });
         }).catch(() => { miscScanSelect.innerHTML = '<option>Failed to load scans</option>'; });
@@ -126,29 +156,71 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    if (sidebarMiscScanBtn) {
+        sidebarMiscScanBtn.addEventListener('click', () => {
+            const tab = document.querySelector('.tab[data-target="readSurfacesPanel"]');
+            if (tab) tab.click();
+            showMiscMenu();
+        });
+    }
+
     if (startMiscScanBtn) {
         startMiscScanBtn.addEventListener('click', async () => {
             const id = miscScanSelect ? miscScanSelect.value : '';
             const proj = (projectSelect && projectSelect.value) ? projectSelect.value : '';
             startMiscScanBtn.disabled = true;
-            if (miscScanStatus) miscScanStatus.textContent = 'Running ' + id + '...';
+            renderMiscTable(null);
+            setMiscProgress(5, true);
+            if (miscScanStatus) miscScanStatus.textContent = 'Starting ' + id + '...';
             try {
                 const res = await fetch('/api/misc-scans/run', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ id: id, project: proj })
                 });
-                const d = await res.json();
-                if (d.success) {
-                    if (miscScanStatus) miscScanStatus.textContent = 'Done: ' + id + (d.meta ? ' (' + d.meta.durationSec + 's, exit ' + d.meta.exitCode + ')' : '');
-                } else {
-                    if (miscScanStatus) miscScanStatus.textContent = 'Failed: ' + (d.error || id);
+                if (!res.ok || !res.body) {
+                    const d = await res.json().catch(() => ({}));
+                    if (miscScanStatus) miscScanStatus.textContent = 'Failed: ' + (d.error || ('HTTP ' + res.status));
+                    setMiscProgress(0, false);
+                    return;
+                }
+                const reader = res.body.getReader();
+                const textDecoder = new TextDecoder('utf-8');
+                let buffer = '';
+                let pct = 10;
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += textDecoder.decode(value, { stream: true });
+                    let idx;
+                    while ((idx = buffer.indexOf('\n')) >= 0) {
+                        const line = buffer.slice(0, idx).trim();
+                        buffer = buffer.slice(idx + 1);
+                        if (!line) continue;
+                        let msg;
+                        try { msg = JSON.parse(line); } catch { continue; }
+                        if (msg.status) {
+                            if (miscScanStatus) miscScanStatus.textContent = msg.status;
+                            pct = Math.min(90, pct + 12);
+                            setMiscProgress(pct, true);
+                        } else if (msg.done) {
+                            if (msg.success) {
+                                setMiscProgress(100, true);
+                                const m = msg.meta || {};
+                                if (miscScanStatus) miscScanStatus.textContent = 'Done: ' + id + ' (' + (m.durationSec || '?') + 's, exit ' + (m.exitCode === undefined ? '?' : m.exitCode) + ')';
+                                renderMiscTable(msg.summary);
+                            } else {
+                                setMiscProgress(100, true);
+                                if (miscScanStatus) miscScanStatus.textContent = 'Failed: ' + (msg.error || id);
+                            }
+                        }
+                    }
                 }
             } catch (e) {
                 if (miscScanStatus) miscScanStatus.textContent = 'Failed: ' + e.message;
+                setMiscProgress(0, false);
             } finally { startMiscScanBtn.disabled = false; }
         });
     }
-
     // ── HID WPP ETL decode ─────────────────────────────────────────────────
     const wppEtlInput = document.getElementById('wppEtlInput');
     const wppDecodeBtn = document.getElementById('wppDecodeBtn');

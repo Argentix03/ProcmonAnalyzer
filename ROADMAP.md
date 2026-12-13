@@ -651,7 +651,7 @@ Each prompt follows the existing structure and must contain: threat model (the s
 
 ## 9. Backlog - Miscellaneous Scans (active, opt-in side feature)
 
-> **Status: IMPLEMENTED (dispatcher + registry + output tree + UI).** `skills/Misc-Scans/{SKILL.md, scans.json, scripts/Invoke-MiscScan.ps1}` run the registered scans on demand and write `misc_scans/<id>/<utc>/<id>.json` + `scan.meta.json`. The UI lists them via `GET /api/misc-scans` and runs one through `POST /api/misc-scans/run` (sidebar "Run Misc Scan", output under `<project>/misc_scans`). The enrichers also remain callable directly. The product stays **capture -> parse -> analyze -> research**; this is a deliberate side door for host-state audits that no trace window can express, and nothing here merges into `high_confidence_leads.json`.
+> **Status: IMPLEMENTED (dispatcher + registry + output tree + UI results).** `skills/Misc-Scans/{SKILL.md, scans.json, scripts/Invoke-MiscScan.ps1}` run the registered scans on demand and write `misc_scans/<id>/<utc>/<id>.json` + `scan.meta.json`. The UI lists them via `GET /api/misc-scans` and runs one through `POST /api/misc-scans/run`, which streams progress (`[*] Running scan...`) and returns a table summary (catalog / handle holders / leads). The Read Surfaces & Misc tab shows a progress bar and the result table; the sidebar button jumps there and reveals the scan menu on demand. All four are enrichment-class and also run in the upload pipeline; `system-permissions` (subsystem DACLs) was added to it. The product stays **capture -> parse -> analyze -> research**; this is a deliberate side door for host-state audits that no trace window can express, and nothing here merges into `high_confidence_leads.json`.
 
 ### 9.1 Why this exists
 
