@@ -364,8 +364,10 @@ document.addEventListener('DOMContentLoaded', () => {
             .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
             .replace(/\*([^*]+)\*/g, '<em>$1</em>')
             .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-        for (const raw of lines) {
-            const line = raw.replace(/\s+$/, '');
+        const isTableRow = (s) => /^\|.*\|\s*$/.test(s.trim());
+        const cells = (s) => s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(x => x.trim());
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].replace(/\s+$/, '');
             if (/^```/.test(line)) {
                 html += inCode ? '</code></pre>' : '<pre><code>';
                 inCode = !inCode;
@@ -373,6 +375,22 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (inCode) { html += escapeHtml(line) + '\n'; continue; }
             if (!line.trim()) { html += '<div style="height:6px"></div>'; continue; }
+            if (isTableRow(line)) {
+                const rows = [];
+                while (i < lines.length && isTableRow(lines[i])) { rows.push(lines[i]); i++; }
+                i--;
+                if (rows.length >= 2) {
+                    html += '<table><thead><tr>' + cells(rows[0]).map(x => '<th>' + inline(x) + '</th>').join('') + '</tr></thead><tbody>';
+                    for (let r = 2; r < rows.length; r++) {
+                        html += '<tr>' + cells(rows[r]).map(x => '<td>' + inline(x) + '</td>').join('') + '</tr>';
+                    }
+                    html += '</tbody></table>';
+                } else {
+                    html += '<p>' + inline(rows[0] || '') + '</p>';
+                }
+                continue;
+            }
+            if (/^---+$/.test(line.trim())) { html += '<hr>'; continue; }
             const h = line.match(/^(#{1,4})\s+(.*)$/);
             if (h) { const lvl = h[1].length; html += '<h' + lvl + '>' + inline(h[2]) + '</h' + lvl + '>'; continue; }
             const li = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
@@ -795,7 +813,7 @@ document.addEventListener('DOMContentLoaded', () => {
             div.innerHTML = `
                 <div class="badge ${severityClass}">${displaySeverity}</div>
                 <div class="item-details">
-                    <span class="item-type">${escapeHtml(item.Type || 'Ambiguous Signature')}${catBadge}</span>
+                    <span class="item-type">${escapeHtml(item.Type || 'Ambiguous Signature')}${catBadge}${(/\[VERDICT:/.test(String(item.Hint || '')) || /\[VERDICT:/.test(String(item.DetailedReason || ''))) ? '<span class="badge" style="background:rgba(80,250,123,0.2);color:#50fa7b;border:1px solid #50fa7b;margin-left:6px;">AI Analyzed</span>' : ''}</span>
                     <span class="item-path">${escapeHtml(item.Path)}</span>
                 </div>
             `;
@@ -1730,6 +1748,13 @@ document.addEventListener('DOMContentLoaded', () => {
                                     cognitiveQueue: dataCognitive
                                 })
                             }).catch(e => console.error("Could not persist AI response:", e));
+
+                            // Re-render from the data arrays so a completed item can never remain
+                            // stuck on a spinner (tab/project switches replace these DOM nodes).
+                            try {
+                                if (typeof applyHighConfFilters === 'function') applyHighConfFilters();
+                                if (typeof renderList === 'function') renderList(cognitiveList, cognitiveView, true);
+                            } catch (e) { console.error("Re-render after AI failed:", e); }
                         }
                     }
                 }
