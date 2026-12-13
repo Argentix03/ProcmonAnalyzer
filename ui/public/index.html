@@ -180,7 +180,10 @@
                             <option value="Credential_Capture">Credential Capture</option>
                             <option value="Information_Disclosure">Information Disclosure</option>
                         </select>
-                        <select id="perspectiveFilter" title="Filter by writability perspective"
+                        <label id="mirrorFilterWrap" title="Show only key-state mirror leads (MirrorSignature heuristic)"
+            style="display:flex; align-items:center; gap:6px; font-size:0.8rem; color:var(--text-muted); cursor:pointer;">
+            <input type="checkbox" id="mirrorOnlyFilter"> Mirror only
+        </label>        <select id="perspectiveFilter" title="Filter by writability perspective"
                             style="background:#000; color:var(--text-muted); border:1px solid #222; padding:8px 10px; border-radius:5px; font-size:0.85rem; cursor:pointer; min-width:200px;">
                             <option value="">All perspectives</option>
                             <option value="LowPriv">LowPriv (standard user)</option>
@@ -643,7 +646,12 @@
                 </p>
             </div>
 
-            <button id="saveApiBtn"
+            <div class="detail-group" style="margin-top:20px;">
+            <label>Automatic enrichments on upload</label>
+            <div id="autoScanList" style="font-size:0.82rem; color:var(--text-main); display:flex; flex-direction:column; gap:6px; margin-top:6px;"></div>
+            <div style="font-size:0.72rem; color:var(--text-muted); margin-top:6px;">Unchecked scans still run on demand from Read Surfaces &amp; Misc.</div>
+        </div>
+        <button id="saveApiBtn"
                 style="margin-top: 25px; width: 100%; background: var(--accent); color: white; border: none; padding: 12px; border-radius: 6px; font-weight: 600; cursor: pointer;">Save
                 Securely in Browser</button>
         </div>
@@ -849,7 +857,7 @@
         </div>
     </div>
 
-    <script src="app.js?v=rev3-perspective-8"></script>
+    <script src="app.js?v=rev3-perspective-9"></script>
     <script src="analytics.js?v=1"></script>
     <script src="graph.js?v=5"></script>
 </body>

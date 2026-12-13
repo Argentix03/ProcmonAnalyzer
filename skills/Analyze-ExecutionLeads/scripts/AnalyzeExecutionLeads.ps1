@@ -2208,6 +2208,9 @@ if (-not [string]::IsNullOrWhiteSpace($dhaPath) -and (Test-Path $dhaPath)) {
             } else {
                 "Process '$($h.ProcessName)' (PID $($h.ProcessId), $($h.Integrity), session $holderSess) holds a read handle to device $($h.ObjectName) (usage page $usagePageText, usage $usageText, class: $inputClass; $sessionScope). Not a catalogued key-state mirror - map the usage page/usage to the data class, then test whether reports reach a different session or a higher-integrity consumer before rating."
             }
+        if ($mirror -and $cat -and $cat.CanRead -eq $true) {
+            $why += " The device DACL permits a Low/Medium-IL open (open probe succeeded), so the holder's integrity does not gate reads: a sandboxed Low-IL process or any same-session Medium process can open the same collection and read its reports."
+        }
             $disp = if ([string]::IsNullOrWhiteSpace($devKey)) { [string]$h.ObjectName } else { "DeviceKey://$devKey" }
             # One lead per (device, holder): several processes can hold the same collection.
             $dhaKey = "$disp|$($h.ProcessId)"

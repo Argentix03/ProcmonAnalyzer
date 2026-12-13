@@ -850,7 +850,7 @@ document.addEventListener('DOMContentLoaded', () => {
             div.innerHTML = `
                 <div class="badge ${severityClass}">${displaySeverity}</div>
                 <div class="item-details">
-                    <span class="item-type">${escapeHtml(item.Type || 'Ambiguous Signature')}${catBadge}${(/\[VERDICT:/.test(String(item.Hint || '')) || /\[VERDICT:/.test(String(item.DetailedReason || ''))) ? '<span class="badge" style="background:rgba(80,250,123,0.2);color:#50fa7b;border:1px solid #50fa7b;margin-left:6px;">AI Analyzed</span>' : ''}</span>
+                    <span class="item-type">${escapeHtml(item.Type || 'Ambiguous Signature')}${catBadge}${(/\[VERDICT:/.test(String(item.Hint || '')) || /\[VERDICT:/.test(String(item.DetailedReason || ''))) ? '<span class="badge" style="background:rgba(80,250,123,0.2);color:#50fa7b;border:1px solid #50fa7b;margin-left:6px;">AI Analyzed</span>' : ''}${item.MirrorSignature === true ? '<span class="badge" style="background:rgba(122,162,247,0.2);color:#7aa2f7;border:1px solid #7aa2f7;margin-left:6px;">Key-state mirror</span>' : ''}${item.ReadableByLowPriv === true ? '<span class="badge" style="background:rgba(245,159,0,0.18);color:#f59f00;border:1px solid #f59f00;margin-left:6px;">Readable by Low IL</span>' : ''}</span>
                     <span class="item-path">${escapeHtml(item.Path)}</span>
                 </div>
             `;
@@ -988,6 +988,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Search + filter logic for the high-confidence panel.
     const categoryFilter    = document.getElementById('categoryFilter');
     const perspectiveFilter = document.getElementById('perspectiveFilter');
+    const mirrorOnlyFilter  = document.getElementById('mirrorOnlyFilter');
 
     function applyHighConfFilters() {
         const query = (searchHighConf.value || '').toLowerCase();
@@ -1002,13 +1003,15 @@ document.addEventListener('DOMContentLoaded', () => {
             );
             const matchesCat   = !cat   || getEscalationCategories(d).includes(cat);
             const matchesPersp = !persp || d.WritableFrom === persp;
-            return matchesQuery && matchesCat && matchesPersp;
+            const matchesMirror = !mirrorOnlyFilter || !mirrorOnlyFilter.checked || d.MirrorSignature === true;
+            return matchesQuery && matchesCat && matchesPersp && matchesMirror;
         });
         renderList(highConfList, filtered, false);
     }
     searchHighConf.addEventListener('input', applyHighConfFilters);
     if (categoryFilter)    categoryFilter.addEventListener('change', applyHighConfFilters);
     if (perspectiveFilter) perspectiveFilter.addEventListener('change', applyHighConfFilters);
+    if (mirrorOnlyFilter)  mirrorOnlyFilter.addEventListener('change', applyHighConfFilters);
 
     const searchStatsCog = document.getElementById('searchStatsCog');
     const clearSearchCog = document.getElementById('clearSearchCog');
@@ -1508,7 +1511,46 @@ document.addEventListener('DOMContentLoaded', () => {
         document.body.removeChild(a); URL.revokeObjectURL(url);
     });
 
+    // Automatic enrichment toggles (settings modal).
+    async function loadAutoScanSettingsUI() {
+        const list = document.getElementById('autoScanList');
+        if (!list) return;
+        try {
+            const r = await fetch('/api/settings/auto-scans');
+            const d = await r.json();
+            if (!d.success) { list.textContent = 'Failed to load settings.'; return; }
+            list.innerHTML = '';
+            d.scans.forEach(s => {
+                const lab = document.createElement('label');
+                lab.style.cssText = 'display:flex; align-items:center; gap:8px; cursor:pointer;';
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = s.enabled;
+                cb.addEventListener('change', async () => {
+                    const payload = {};
+                    payload[s.id] = cb.checked;
+                    try {
+                        const res = await fetch('/api/settings/auto-scans', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ scans: payload })
+                        });
+                        const out = await res.json();
+                        if (!out.success) throw new Error(out.error || 'save failed');
+                    } catch (e) {
+                        cb.checked = !cb.checked;
+                        alert('Could not save auto-enrichment setting: ' + e.message);
+                    }
+                });
+                lab.appendChild(cb);
+                lab.appendChild(document.createTextNode(s.title));
+                list.appendChild(lab);
+            });
+        } catch (e) {
+            list.textContent = 'Failed: ' + e.message;
+        }
+    }
     // Auto-load catalog at startup
+    loadAutoScanSettingsUI();
     loadPromptCatalog();
 
     // ─── RESEARCH STAGE (destructive workflow, hard-gated) ─────────────────

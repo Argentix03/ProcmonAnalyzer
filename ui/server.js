@@ -91,11 +91,41 @@ function ensureHidCatalog(projDir) {
     }
 }
 
-function runDeviceHandleAudit(projDir) {
+// Auto-enrichment preferences (persisted outside the project workspaces).
+const SCANS_REGISTRY_FILE = path.join(ROOT_DIR, 'skills', 'Misc-Scans', 'scans.json');
+const UI_SETTINGS_FILE    = path.join(PROJECTS_DIR, '_ui_settings.json');
+
+function scanDefaults() {
+    const out = {};
+    try {
+        const reg = JSON.parse(fs.readFileSync(SCANS_REGISTRY_FILE, 'utf8').replace(/^\uFEFF/, ''));
+        for (const s of (reg.scans || [])) out[s.id] = !!s.autoOnUpload;
+    } catch (e) { console.error('[AutoScans] registry read failed:', e.message); }
+    return out;
+}
+
+function loadAutoScanSettings() {
+    const out = scanDefaults();
+    try {
+        if (fs.existsSync(UI_SETTINGS_FILE)) {
+            const saved = JSON.parse(fs.readFileSync(UI_SETTINGS_FILE, 'utf8').replace(/^\uFEFF/, ''));
+            for (const k of Object.keys(out)) if (k in saved) out[k] = !!saved[k];
+        }
+    } catch (e) { console.error('[AutoScans] settings read failed:', e.message); }
+    return out;
+}
+
+function saveAutoScanSettings(settings) {
+    try { fs.writeFileSync(UI_SETTINGS_FILE, JSON.stringify(settings, null, 4)); } catch (e) { console.error('[AutoScans] settings write failed:', e.message); }
+}
+function runDeviceHandleAudit(projDir, opts) {
     const outPath = path.join(projDir, 'device_handles.json');
     const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', DEVICE_HANDLE_SCRIPT,
         '-OutputPath', outPath, '-Silent'];
-    const catalog = ensureHidCatalog(projDir);
+    const catalogFile = path.join(projDir, 'hid_device_catalog.json');
+    const catalog = (opts && opts.catalog === false)
+        ? (fs.existsSync(catalogFile) ? catalogFile : null)
+        : ensureHidCatalog(projDir);
     if (catalog) { args.push('-DeviceCatalogPath', catalog); }
     try {
         execFileSync('powershell.exe', args, { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
@@ -287,9 +317,11 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
 
             console.log(`[+] Parser complete. Moving to Analyzer...`);
             // 2. Device-handle audit (point-in-time host state): who has a HID device open now.
+            const autoScans = loadAutoScanSettings();
             res.write(JSON.stringify({ status: "streaming", message: "Device handle audit..." }) + "\n");
-            const deviceHandlesPath = runDeviceHandleAudit(projPath);
+            const deviceHandlesPath = (autoScans['device-handles'] === false) ? null : runDeviceHandleAudit(projPath, { catalog: autoScans['hid-surface'] !== false });
             res.write(JSON.stringify({ status: "streaming", message: deviceHandlesPath ? "Device handle audit complete." : "Device handle audit skipped (no device handles / not permitted)." }) + "\n");
+            if (autoScans['credential-readability'] !== false) {
             try {
                 execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ENRICH_SCRIPTS.readSurfaces,
                     '-OutputPath', path.join(projPath, 'read_surfaces_audit.json'), '-Silent'], { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
@@ -297,16 +329,19 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
             } catch (e) {
                 console.error('[ReadSurfacesEnrich] failed:', e.message);
             }
+            }
 
             // Subsystem DACL enrichment (WMI/COM/service/task/process SDs) - the analyzer
             // auto-detects system_permissions_audit.json next to the feed.
             res.write(JSON.stringify({ status: "streaming", message: "Subsystem DACL enrichment..." }) + "\n");
+            if (autoScans['system-permissions'] !== false) {
             try {
                 execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ENRICH_SCRIPTS.systemPermissions,
                     '-OutputPath', path.join(projPath, 'system_permissions_audit.json'), '-SkipWmi', '-Silent'], { cwd: ROOT_DIR, timeout: 180000, windowsHide: true });
                 res.write(JSON.stringify({ status: "streaming", message: "Subsystem DACL enrichment complete." }) + "\n");
             } catch (e) {
                 console.error('[SystemPermissionsEnrich] failed:', e.message);
+            }
             }
 
             res.write(JSON.stringify({ status: "streaming", message: "Initializing Heuristic Analyzer..." }) + "\n");
@@ -1191,7 +1226,7 @@ function runEnrichment(dir, opts) {
         }
     };
     step('hid_catalog', ENRICH_SCRIPTS.catalog, ['-OutputPath', path.join(dir, 'hid_device_catalog.json'), '-Silent'], 120000);
-    step('device_handles', ENRICH_SCRIPTS.handles, ['-OutputPath', path.join(dir, 'device_handles.json'), '-DeviceCatalogPath', path.join(dir, 'hid_device_catalog.json'), '-TimeoutSeconds', '120', '-Silent'], 200000);
+    step('device_handles', ENRICH_SCRIPTS.handles, ['-OutputPath', path.join(dir, 'device_handles.json'), '-DeviceCatalogPath', path.join(dir, 'hid_device_catalog.json'), '-Silent'], 200000);
     step('read_surfaces', ENRICH_SCRIPTS.readSurfaces, ['-OutputPath', path.join(dir, 'read_surfaces_audit.json'), '-Silent'], 180000);
     step('wireless_inventory', ENRICH_SCRIPTS.wireless, ['-OutputPath', path.join(dir, 'wireless_inventory.json'), '-Silent'], 120000);
     if (opts && opts.systemPermissions) {
@@ -1495,6 +1530,33 @@ app.post('/api/save-state', (req, res) => {
     res.json({ success: true });
 });
 
+// API: automatic enrichment toggles (defaults from scans.json autoOnUpload).
+app.get('/api/settings/auto-scans', (req, res) => {
+    try {
+        const reg = JSON.parse(fs.readFileSync(SCANS_REGISTRY_FILE, 'utf8').replace(/^\uFEFF/, ''));
+        const current = loadAutoScanSettings();
+        res.json({
+            success: true,
+            scans: (reg.scans || []).map(s => ({ id: s.id, title: s.title, enabled: current[s.id] !== false }))
+        });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+app.post('/api/settings/auto-scans', (req, res) => {
+    try {
+        const incoming = (req.body || {}).scans || {};
+        const current = loadAutoScanSettings();
+        for (const key of Object.keys(current)) {
+            if (key in incoming) current[key] = !!incoming[key];
+        }
+        saveAutoScanSettings(current);
+        res.json({ success: true, scans: current });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
 app.listen(port, () => {
     console.log(`[+] Web Dashboard running on http://localhost:${port}`);
     console.log(`[+] Awaiting connections...`);

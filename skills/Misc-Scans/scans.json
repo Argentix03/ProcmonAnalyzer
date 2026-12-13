@@ -9,7 +9,7 @@
       "script": "skills/Enrich-ReadSurfaces/scripts/EnrichReadSurfaces.ps1",
       "requiredPrivilege": "user",
       "classification": "enrichment",
-      "autoOnUpload": true,
+      "autoOnUpload": false,
       "mutating": false,
       "outputArg": "-OutputPath",
       "additionalArgs": []
