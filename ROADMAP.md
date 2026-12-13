@@ -736,6 +736,8 @@ Exit criteria: from the UI, a single click runs `hid-catalog` and shows the coll
 
 ## 10. Backlog (post-Rev 4.2.1)
 
+> Regression coverage for this pass: `Test-UiApi.ps1` starts the server on a private port with a synthetic project and asserts the static UI, provider/pricing metadata, host-context payload, compact/full prompt preview, misc-scan streaming summaries and prompt routing.
+
 Ordered, not committed. None of these are required for the current contract. Item 3 (signed distribution) is intentionally last: it adds packaging churn to every change, the audience handles SmartScreen/AV themselves, and signing does not remove the EV + Microsoft driver-verification requirement for kernel drivers.
 
 1. **Multi-session correlation (read side) - [IMPLEMENTED 2026-12-13].** `Get-DeviceHandleOwners.ps1` now enumerates WTS sessions (`WTSEnumerateSessions` + `WTSQuerySessionInformation`) and records per handle `SessionName`, `SessionState`, `SessionUser`, `SameSessionAsConsole`, plus a `Sessions[]` block and `ConsoleSessionId`. The analyzer carries `HolderSessionUser` / `ConsoleSessionUser` / `CrossUser` and names "DIFFERENT USER" in `SessionScope`, so a lead can say "session 2 (DOM\\admin) reads the console device held by session 1 (DOM\\user)". Secure-desktop status is not applicable: the collection simply does not receive secure-desktop input.
@@ -748,7 +750,7 @@ Ordered, not committed. None of these are required for the current contract. Ite
    - signing does not solve driver distribution anyway: a kernel driver needs an EV certificate plus Microsoft's driver signing programme (attestation/WHQL), which is a separate, expensive track and not something a launcher changes.
 
    If this ever ships to a third party, the trust/allow-listing steps belong in that distribution project, not in the daily development loop.
-4. **Misc-Scans dispatcher.** See section 9.2 - `scans.json` + `Invoke-MiscScan.ps1` + `misc_scans/<id>/<utc>.json`, with the existing enrichers registered.
+4. **Misc-Scans dispatcher - [IMPLEMENTED 2026-12-13].** Section 9.2 shipped: `scans.json` + `Invoke-MiscScan.ps1` + `misc_scans/<id>/<utc>.json`, with the enrichers registered, UI listing/running with streamed progress and result tables, and `Test-MiscScans.ps1` coverage.
 5. **VM validation runs** (section 8.2, phase 2.5) and **Module 5** (section 8.2, phase 4) stay VM-gated.
 6. **WPP TMF decode automation - [IMPLEMENTED 2026-12-13].** `skills/Decode-HidWpp` automates the recipe: read the CodeView signature from `hidclass.sys`/`hidusb.sys`, download the PDBs from the Microsoft symbol server (cached), generate TMFs with `tracepdb`, decode with `tracefmt` (ETL is positional), and write `<etl>.decoded.txt` + `<etl>.decode.json` with TMF/unknown counts. `Test-WppDecode.ps1` covers capture+decode (skips unelevated). Measured: 9 TMFs, 897 `hidclass`/`hidusb` lines decoded from a 3 s capture.
 

@@ -74,6 +74,7 @@ The device-handle audit, HID catalog, credential scan and **subsystem DACL enric
 .\Test-DeviceRead.ps1      # handle-audit classification, enricher fixture, -IncludeHidWpp manifest
 .\Test-MiscScans.ps1       # misc-scan registry, dispatcher run, meta record, refusals
 .\Test-WppDecode.ps1       # capture -IncludeHidWpp + decode end to end (skips unelevated)
+.\Test-UiApi.ps1           # UI API: prompt preview/context, misc scans, static assets (starts a private server)
 ```
 ```
 
