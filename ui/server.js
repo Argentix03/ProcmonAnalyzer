@@ -824,9 +824,24 @@ function loadHostContext(project, full) {
 }
 
 // Single source of truth for the cognitive prompt (used by both the analysis and the preview).
+// Strip a previous AI verdict from the fields the model will see, so a re-analysis is not
+// anchored on its own earlier output. When the UI kept the pre-AI text, reuse it.
+function sanitizeQueueForPrompt(queue) {
+    const isAi = (v) => /\[VERDICT:/.test(String(v || ''));
+    return queue.map(item => {
+        const copy = { ...item };
+        if (isAi(copy.Hint) || isAi(copy.DetailedReason)) {
+            copy.Hint = copy._origHint !== undefined ? copy._origHint : '';
+            copy.DetailedReason = copy._origDetailedReason !== undefined ? copy._origDetailedReason : '';
+        }
+        delete copy._origHint;
+        delete copy._origDetailedReason;
+        return copy;
+    });
+}
 function buildPrompt(chunk, hostContextText) {
-    return `You are a skeptical, elite Security Researcher analyzing Sysinternals Procmon / ETW telemetry (rev 3.3 schema).
-You are hunting for Local Privilege Escalation (LPE), UAC Bypasses, Admin-to-SYSTEM escalations, DLL/COM Hijacking, oplock arbitrary-write primitives, and NTLM coercion vectors.
+    return `You are a skeptical, elite Security Researcher analyzing Sysinternals Procmon / ETW telemetry.
+You are hunting for Local Privilege Escalation (LPE), UAC Bypasses, Admin-to-SYSTEM escalations, DLL/COM Hijacking, oplock arbitrary-write primitives, NTLM coercion vectors, and read-side information disclosure (sensitive input capture, readable credentials, privileged memory/data reads).
 
 CRITICAL INSTRUCTIONS:
 1. BE CREATIVE BUT SKEPTICAL: Think like a Red Teamer and a Security Researcher. Consider all execution vectors (DLL sideloading, oplock + NTFS junction arbitrary write, REG_LINK redirection, COM hijacking, environment variable hijacking, scheduled tasks, coerced authentication). Do NOT simply assume every interaction is a vulnerability.
@@ -840,7 +855,7 @@ CRITICAL INSTRUCTIONS:
 5. IMPERSONATION & SQOS CONTEXT: Use 'Impersonating', 'EffectivePrincipal', 'SqosLevel', 'Operation', 'OperationDirection', and 'Detail' to justify your verdict.
 6. PRESERVE SCHEMA: Keep every input field intact (especially 'OrigIdx' and 'Path') and update 'Hint' (and 'DetailedReason' if present) with your analysis.
 7. SIGNATURE-ONLY TRUST IS NOT AUTHENTICATION: if a privileged consumer accepts a request because the caller's image is signed, do not treat that as a mitigation. Flag the bypass routes: a lower-integrity signed host, injection into a signed (non-PPL) process, a sideloaded DLL in an old/unrelated signed binary, or attacker-controlled arguments to a signed proxy.
-8. READ-SIDE LEADS ARE DISCLOSURE, NOT ESCALATION: for primitives like Device_Handle_Read, Hid_Device_Handle_Read or CredentialFile_Readable, and for any lead carrying ReadableFrom/ReadableBy* fields, answer "can a lower-integrity or different-session principal read this data?", not "does this escalate to SYSTEM?". A read handle held by a privileged process (System svchost, a vendor service) is the normal steady state and does NOT refute the lead. Use LIKELY FALSE POSITIVE only when a lower-privilege probe/DACL shows the data cannot be read, or the data class is provably non-sensitive. Otherwise use [VERDICT: NEEDS DYNAMIC VERIFICATION] and list the exact tests, e.g. read one report while typing at the console, read from another session/user, verify secure-desktop coverage, and identify the data class from the usage page/usage.
+8. READ-SIDE LEADS ARE DISCLOSURE, NOT ESCALATION: for primitives like Device_Handle_Read, Hid_Device_Handle_Read or CredentialFile_Readable, and for any lead carrying ReadableFrom/ReadableBy* fields, answer "can a lower-integrity or different-session principal read this data?", not "does this escalate to SYSTEM?". A read handle held by a privileged process (System svchost, a vendor service) is the normal steady state and does NOT refute the lead. Use LIKELY FALSE POSITIVE only when a lower-privilege probe/DACL shows the data cannot be read, or the data class is provably non-sensitive. Otherwise use [VERDICT: NEEDS DYNAMIC VERIFICATION] and list the exact tests, e.g. read one report while typing at the console, read from another session/user, verify secure-desktop coverage, and identify the data class from the usage page/usage. A keyboard-capable collection (usage page 0x01 / usage 0x06) or a vendor mirror matching keystroke state is high value even when the current holder is System; consumer-control (0x0C) media/volume keys are lower value. Use the catalog usage page/usage and MirrorSignature to say which it is.
 
 ${hostContextText}Input JSON:
 ${JSON.stringify(chunk)}
@@ -854,7 +869,7 @@ app.post('/api/preview-prompt', (req, res) => {
         if (!Array.isArray(queue) || queue.length === 0) return res.status(400).json({ success: false, error: 'Invalid queue' });
         const project = sanitizeProjectName(String(req.body.project || ''));
         const mode = String(req.body.contextMode || 'compact') === 'full' ? 'full' : 'compact';
-        const chunk = queue.slice(0, 150);
+        const chunk = sanitizeQueueForPrompt(queue).slice(0, 150);
         const toText = (ctx) => ctx
             ? 'HOST-STATE CONTEXT (context only - correlate with the leads, never invent a lead from it):\n' + JSON.stringify(ctx)
             : '';
@@ -907,7 +922,7 @@ app.post('/api/analyze-stream', async (req, res) => {
         for (let i = 0; i < queue.length; i += chunkSize) {
             const chunk = queue.slice(i, i + chunkSize);
 
-            const prompt = buildPrompt(chunk, hostContextText);
+            const prompt = buildPrompt(sanitizeQueueForPrompt(chunk), hostContextText);
 
             let retries = 0;
             let success = false;

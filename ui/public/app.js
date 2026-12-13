@@ -1181,6 +1181,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const ctxFullNoteEl = document.getElementById('ctxFullNote');
     let promptPreviewTokens = 0;
 
+    // A re-analysis must not see the previous AI verdict (it would anchor the new answer).
+    function stripPriorAnalysis(item) {
+        const isAi = (v) => /\[VERDICT:/.test(String(v || ''));
+        const copy = { ...item };
+        if (isAi(copy.Hint) || isAi(copy.DetailedReason)) {
+            copy.Hint = copy._origHint !== undefined ? copy._origHint : '';
+            copy.DetailedReason = copy._origDetailedReason !== undefined ? copy._origDetailedReason : '';
+        }
+        delete copy._origHint;
+        delete copy._origDetailedReason;
+        return copy;
+    }
     function getCtxMode() {
         const el = document.querySelector('input[name="ctxMode"]:checked');
         return el ? el.value : 'compact';
@@ -1671,7 +1683,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     contextMode: getCtxMode(),
                     apiKey: savedApiKey, 
                     modelId: document.getElementById('modelSelect').value,
-                    queue: aiAnalysisQueue 
+                    queue: aiAnalysisQueue.map(stripPriorAnalysis) 
                 })
             });
 
@@ -1725,6 +1737,8 @@ document.addEventListener('DOMContentLoaded', () => {
                                     OrigIdx: targetIdx,
                                     _isHighConf: isHighConfTarget
                                 };
+                                if (queueEntry._origHint === undefined) mergedItem._origHint = String(queueEntry.Hint || '');
+                                if (queueEntry._origDetailedReason === undefined) mergedItem._origDetailedReason = String(queueEntry.DetailedReason || '');
                                 
                                 let targetDiv;
                                 if (isHighConfTarget) {
