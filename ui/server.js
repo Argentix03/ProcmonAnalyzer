@@ -838,7 +838,8 @@ CRITICAL INSTRUCTIONS:
    - If the consumer Integrity is 'Low', 'Medium', 'Medium Plus', or 'AppContainer' and no privileged actor is involved, state clearly that it is NOT a standalone LPE (unless it is a latent persistence binary that a privileged service/task later loads).
 4. PROVIDE A CONFIDENCE VERDICT: Prefix your analysis string ('Hint' or 'DetailedReason') with an explicit confidence verdict tag: "[VERDICT: HIGH CONFIDENCE LPE]", "[VERDICT: HIGH CONFIDENCE HIJACKING]", "[VERDICT: LIKELY FALSE POSITIVE]", or "[VERDICT: AMBIGUOUS - NEEDS REVERSING]".
 5. IMPERSONATION & SQOS CONTEXT: Use 'Impersonating', 'EffectivePrincipal', 'SqosLevel', 'Operation', 'OperationDirection', and 'Detail' to justify your verdict.
-6. PRESERVE SCHEMA: Keep every input field intact (especially 'OrigIdx' and 'Path') and update 'Hint' (and 'DetailedReason' if present) with your analysis.`n7. SIGNATURE-ONLY TRUST IS NOT AUTHENTICATION: if a privileged consumer accepts a request because the caller's image is signed, do not treat that as a mitigation. Flag the bypass routes: a lower-integrity signed host, injection into a signed (non-PPL) process, a sideloaded DLL in an old/unrelated signed binary, or attacker-controlled arguments to a signed proxy.
+6. PRESERVE SCHEMA: Keep every input field intact (especially 'OrigIdx' and 'Path') and update 'Hint' (and 'DetailedReason' if present) with your analysis.
+7. SIGNATURE-ONLY TRUST IS NOT AUTHENTICATION: if a privileged consumer accepts a request because the caller's image is signed, do not treat that as a mitigation. Flag the bypass routes: a lower-integrity signed host, injection into a signed (non-PPL) process, a sideloaded DLL in an old/unrelated signed binary, or attacker-controlled arguments to a signed proxy.
 
 ${hostContextText}Input JSON:
 ${JSON.stringify(chunk)}

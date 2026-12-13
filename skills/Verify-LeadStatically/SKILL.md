@@ -1,4 +1,4 @@
----
+﻿---
 name: Verify-LeadStatically
 description: Phase 3 (Rev 3.6) 100% static, read-only binary & decompilation verification skill that sits between `Analyze-ExecutionLeads` and `Research-Lead`. Resolves the backing PE binary/DLL/driver for each surfaced lead (including `svchost.exe` `ServiceDll`s, Scheduled Task `<ComHandler>` CLSIDs, DCOM `AppID`/`CLSID` servers, and kernel `.sys` drivers), extracts PE imports, mitigations, embedded manifests (`autoElevate`, `uiAccess`), string RVAs, and optional `NtApiDotNet` RPC servers, and generates an actionable IDA MCP (`HexRaysSA/ida-mcp` / `mrexodia/ida-pro-mcp`) verification playbook answering the 4 static exploitability questions before touching a VM.
 ---
@@ -38,6 +38,9 @@ For every surfaced lead in `high_confidence_leads.json`, `Verify-LeadStatically`
      - **Scheduled Task:** `schtasks /Run /TN "<TaskPath>"` or `ITaskFolder::GetTask` COM call (with optional `$(Arg0)` arguments)
      - **SCM Service:** `sc start <Svc>` or ETW / WNF / RPC / DeviceArrival trigger GUID
      - **Kernel Driver:** `CreateFileW("\\.\<DosDeviceSymLink>", ...)` + `DeviceIoControl(hDev, IOCTL_CODE, ...)`
+5. **Q5 — Caller Authentication (signature-only trust):**
+   - Does the privileged path accept the request because the **caller image is signed**? `WinVerifyTrust`, `CryptQueryObject`, `CryptCATAdmin*`, `ImageGetDigestStream`, certificate-chain imports are the static signal (`SignatureTrustApis` / `Q5_CallerAuthentication` in the result).
+   - A signature-only check is **bypassable**: run a signed binary the target trusts at Medium/Low integrity, inject into a signed non-PPL process, sideload a DLL into an old/unrelated signed binary, or drive a signed proxy with attacker-controlled arguments. Treat it as a weakness to pursue, never as a mitigation.
 
 ---
 
