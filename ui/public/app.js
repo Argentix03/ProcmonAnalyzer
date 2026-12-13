@@ -1367,7 +1367,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const promptModalCopy   = document.getElementById('promptModalCopy');
     const promptModalDownload = document.getElementById('promptModalDownload');
 
-    function buildLeadContextMd(item) {
+    function buildLeadContextMd(item, tracePath) {
         const rows = [];
         const add = (k, v) => {
             if (v === undefined || v === null || String(v).trim() === '') return;
@@ -1392,6 +1392,9 @@ document.addEventListener('DOMContentLoaded', () => {
         add('Holder session user', item.HolderSessionUser);
         add('Console session user', item.ConsoleSessionUser);
         add('Trace / time', [item.TraceFile, item.Timestamp].filter(Boolean).join(' @ '));
+        add('Project', (projectSelect && projectSelect.value) ? projectSelect.value : '');
+        add('Trace file', item.TraceFile);
+        add('Trace path', tracePath || '(not resolved)');
         add('Detail', item.Detail);
 
         const deduction = item.DetailedReason || item.Hint || '';
@@ -1401,7 +1404,7 @@ document.addEventListener('DOMContentLoaded', () => {
         md += '- Operation: ' + (item.Operation || item.Operations || '(n/a)') + (item.OperationDirection ? ' (' + item.OperationDirection + ')' : '') + '\n';
         md += '- Result: ' + (item.Result || '(n/a)') + '\n';
         md += '- Detail: ' + (item.Detail || '(none)') + '\n';
-        if (item.TraceFile) md += '- Source: ' + item.TraceFile + (item.Timestamp ? ' @ ' + item.Timestamp : '') + '\n';
+        if (item.TraceFile) md += '- Source: ' + item.TraceFile + (tracePath ? ' -> ' + tracePath : '') + (item.Timestamp ? ' @ ' + item.Timestamp : '') + '\n';
         md += '\n## Analytical deduction\n\n' + (deduction || '(none)') + '\n\n';
         md += '> The deduction above already includes any AI-updated Hint/DetailedReason, if a cognitive analysis ran on this lead.\n\n';
         md += '---\n\n# Research prompt\n\n';
@@ -1419,7 +1422,7 @@ document.addEventListener('DOMContentLoaded', () => {
         promptModal.classList.remove('hidden');
     }
 
-    function loadPrompt(id, leadItem) {
+    function loadPrompt(id, leadItem, tracePath) {
         if (!id) return;
         promptSelect.value = id;
         return fetch('/api/research-prompts/' + encodeURIComponent(id))
@@ -1431,17 +1434,32 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 let content = data.content || '';
                 const injected = !!leadItem;
-                if (leadItem) content = buildLeadContextMd(leadItem) + content;
+                if (leadItem) content = buildLeadContextMd(leadItem, tracePath) + content;
                 openPromptModal(data.title || id, data.file, content, injected);
             });
     }
 
-    function openPromptWithLeadContext(id, item) {
+    async function resolveTracePath(project, file) {
+        if (!project || !file) return null;
+        try {
+            const r = await fetch('/api/trace-path?project=' + encodeURIComponent(project) + '&file=' + encodeURIComponent(file));
+            const d = await r.json();
+            if (!d || !d.path) return null;
+            return d.exists ? d.path : d.path + ' (missing on disk)';
+        } catch (e) {
+            return null;
+        }
+    }
+
+    async function openPromptWithLeadContext(id, item) {
         document.getElementById('detailsModal').classList.add('hidden');
         const targetTab = document.querySelector('.tab[data-target="promptsPanel"]');
         if (targetTab) targetTab.click();
-        if (item) loadPrompt(id, item);
-        else loadPrompt(id);
+        let tracePath = null;
+        if (item && item.TraceFile) {
+            tracePath = await resolveTracePath((projectSelect && projectSelect.value) ? projectSelect.value : '', item.TraceFile);
+        }
+        return loadPrompt(id, item, tracePath);
     }
 
     if (promptModalCopy) {

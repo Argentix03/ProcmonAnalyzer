@@ -85,6 +85,11 @@ try {
     Check (@($ctx.context.systemPermissionLeads).Count -eq 1) 'DACL lead present'
     Check (@($ctx.context.hidMirrorCollections).Count -eq 1) 'mirror collection present'
 
+    'x' | Set-Content (Join-Path $projDir 'trace.csv') -Encoding ASCII
+    $tp = Invoke-RestMethod "$baseUrl/api/trace-path?project=$proj&file=trace.csv"
+    Check ($tp.success -eq $true -and $tp.exists -eq $true) 'trace path resolves'
+    $tpBad = Invoke-RestMethod "$baseUrl/api/trace-path?project=$proj&file=..%2F..%2Fwindows%2Fwin.ini"
+    Check ($tpBad.file -eq 'win.ini') 'trace path rejects traversal'
     Write-Host "[4] Prompt preview (compact vs full)" -ForegroundColor Cyan
     $queue = @(@{ Path = 'C:\test\target'; OrigIdx = 0 })
     $body = @{ queue = $queue; project = $proj; contextMode = 'compact' } | ConvertTo-Json -Depth 8

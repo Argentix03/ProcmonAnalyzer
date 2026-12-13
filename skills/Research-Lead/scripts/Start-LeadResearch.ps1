@@ -267,6 +267,8 @@ foreach ($lead in $filtered) {
         OpenLink           = $lead.OpenLink
         DetailedReason     = $lead.DetailedReason
         TraceFile          = $lead.TraceFile
+        TraceFileAbsolute  = if ([string]::IsNullOrWhiteSpace([string]$lead.TraceFile)) { '' } else { Join-Path $projectRoot ([string]$lead.TraceFile) }
+        ProjectRoot        = $projectRoot
         Timestamp          = $lead.Timestamp
         StaticVerification = $svMatch
         ResearchPrompt     = @{

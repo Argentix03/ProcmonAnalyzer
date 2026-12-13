@@ -729,6 +729,16 @@ app.post('/api/wpp/decode', upload.single('etlFile'), (req, res) => {
         }
     });
 });
+// API: resolve a trace file name to its absolute path inside a project (validated, no traversal).
+app.get('/api/trace-path', (req, res) => {
+    const project = sanitizeProjectName(String((req.query || {}).project || ''));
+    const name = path.basename(String((req.query || {}).file || ''));
+    if (!project || !name) return res.status(400).json({ success: false, error: 'Missing project or file' });
+    const full = path.join(PROJECTS_DIR, project, name);
+    const exists = fs.existsSync(full);
+    // Return the expected path even when the file is gone (uploads may be consumed after parsing).
+    res.json({ success: true, project, file: name, exists, path: full });
+});
 // API: the compact host-state context the cognitive prompt receives (for inspection).
 app.get('/api/host-context', (req, res) => {
     const project = sanitizeProjectName(String((req.query || {}).project || ''));
