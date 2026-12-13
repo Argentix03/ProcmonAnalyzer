@@ -49,6 +49,18 @@
       "mutating": false,
       "outputArg": "-OutputPath",
       "additionalArgs": [ "-SkipWmi" ]
+    },
+    {
+      "id": "usb-inventory",
+      "title": "USB device inventory (devices, interfaces, drivers, port)",
+      "description": "Read-only enumeration of USB PnP devices: VID/PID/serial, composite interfaces, driver version/provider, port location. Joins the HID catalog by DeviceKey.",
+      "script": "skills/Enrich-ReadSurfaces/scripts/Get-UsbInventory.ps1",
+      "requiredPrivilege": "user",
+      "classification": "enrichment",
+      "autoOnUpload": true,
+      "mutating": false,
+      "outputArg": "-OutputPath",
+      "additionalArgs": []
     }
   ]
 }

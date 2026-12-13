@@ -331,6 +331,17 @@ app.post('/api/upload', upload.single('reportFile'), (req, res) => {
             }
             }
 
+            // USB inventory (Phase 5 P1): devices, interfaces, drivers, port locations.
+            if (autoScans['usb-inventory'] !== false) {
+                res.write(JSON.stringify({ status: "streaming", message: "USB inventory..." }) + "\n");
+                try {
+                    execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ENRICH_SCRIPTS.usb,
+                        '-OutputPath', path.join(projPath, 'usb_inventory.json'), '-Silent'], { cwd: ROOT_DIR, timeout: 120000, windowsHide: true });
+                    res.write(JSON.stringify({ status: "streaming", message: "USB inventory complete." }) + "\n");
+                } catch (e) {
+                    console.error('[UsbInventory] failed:', e.message);
+                }
+            }
             // Subsystem DACL enrichment (WMI/COM/service/task/process SDs) - the analyzer
             // auto-detects system_permissions_audit.json next to the feed.
             res.write(JSON.stringify({ status: "streaming", message: "Subsystem DACL enrichment..." }) + "\n");
@@ -1209,6 +1220,7 @@ const ENRICH_SCRIPTS = {
     handles: DEVICE_HANDLE_SCRIPT,
     readSurfaces: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'EnrichReadSurfaces.ps1'),
     wireless: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Get-WirelessInventory.ps1'),
+    usb: path.join(ROOT_DIR, 'skills', 'Enrich-ReadSurfaces', 'scripts', 'Get-UsbInventory.ps1'),
     systemPermissions: path.join(ROOT_DIR, 'skills', 'Enrich-SystemPermissions', 'scripts', 'EnrichSystemPermissions.ps1')
 };
 
@@ -1242,6 +1254,8 @@ const ENRICH_STEPS = [
       args: (dir) => ['-OutputPath', path.join(dir, 'device_handles.json'), '-DeviceCatalogPath', path.join(dir, 'hid_device_catalog.json')] },
     { id: 'read_surfaces', label: 'read-surface audit', script: ENRICH_SCRIPTS.readSurfaces, timeout: 180000,
       args: (dir) => ['-OutputPath', path.join(dir, 'read_surfaces_audit.json'), '-Silent'] },
+    { id: 'usb_inventory', label: 'USB inventory', script: ENRICH_SCRIPTS.usb, timeout: 120000,
+      args: (dir) => ['-OutputPath', path.join(dir, 'usb_inventory.json'), '-Silent'] },
     { id: 'wireless_inventory', label: 'wireless inventory', script: ENRICH_SCRIPTS.wireless, timeout: 120000,
       args: (dir) => ['-OutputPath', path.join(dir, 'wireless_inventory.json'), '-Silent'] },
     { id: 'system_permissions', label: 'subsystem DACL audit', script: ENRICH_SCRIPTS.systemPermissions, timeout: 180000, optional: true,

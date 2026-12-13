@@ -579,7 +579,7 @@ flowchart TD
 
 ### 8.3 Phase 5 - USB Device Layer (planned)
 
-**Status: PLANNED.** Separate from the process-attribution track: USB events are device-level and carry no PID. Do not merge them into `device_access.json` - they are a different evidence class, like the point-in-time handle audit.
+**Status: P1 SHIPPED 2026-12-13** (`Get-UsbInventory.ps1`: 18 rows on this host, joins the HID catalog by DeviceKey, auto-runs on upload as the `usb-inventory` misc scan). P2-P4 still planned. Separate from the process-attribution track: USB events are device-level and carry no PID. Do not merge them into `device_access.json` - they are a different evidence class, like the point-in-time handle audit.
 
 **Measured on the development host (2026-12-10):** 13 USB ETW providers exist (`USB-UCX`, `USB-USBHUB3`, `USB-USBPORT`, `USB-USBXHCI`, `USB-USBHUB`, `USB-MAUSBHOST`, `USB-CCID`, `USBVideo`, `USB Storage Driver Tracing Provider`, `TerminalServices-Client/ServerUSBDevices`). A 6-second probe capture produced **4.25 MB / 16,235 events** (~2.7k/s with only a mouse polling). **`tracerpt` does not decode these providers** - `User Data` is raw (`DataSize=0`, pointer-looking values) - so the parser needs TMFs from the `usbxhci.sys` / `ucx01000.sys` / `usbhub3.sys` / `usbport.sys` PDBs through the existing symbol-server -> `tracepdb` -> `tracefmt` pipeline. Payload visibility (whether interrupt-IN report bytes are in the events) is unconfirmed and must be settled before P3's uncorrelated-input rule.
 
