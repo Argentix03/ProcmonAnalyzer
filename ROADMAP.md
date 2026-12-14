@@ -130,7 +130,7 @@ Before adding a single new ETW provider, the existing parser ([ParseProcmonTrace
 
 ### 4.0 Read-Side Surface — Device Reads, HID Input Capture & Secret Disclosure *(new — zero-driver, zero-MCP)*
 
-> Full design, evidence, PoC and false-positive classes: **[DEVICE_READ_ANGLE_PLAN.md](DEVICE_READ_ANGLE_PLAN.md)**. This section is the roadmap-level summary and the reason it belongs *here*, before the RPC/COM/device/driver deep-dives.
+> This section is the roadmap-level summary and the reason it belongs *here*, before the RPC/COM/device/driver deep-dives.
 
 #### 4.0.1 The gap: the pipeline is write-only at the model level
 
