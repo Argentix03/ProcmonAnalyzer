@@ -212,6 +212,98 @@ Two supported paths:
 
 The capture layer is intentionally boring. Everything interesting happens after it.
 
+<details>
+<summary><strong>Technical details: the ETW capture</strong></summary>
+
+**Names and defaults.**
+
+| Thing | Value |
+|---|---|
+| ETW session | `NativeRedTeamTrace` |
+| ETL | `<script dir>\RawTrace.etl` (UI script) / `%TEMP%\RawTrace.etl` (skill script) |
+| provider manifest | `etw_providers.txt` next to the ETL - one line per provider: `<GUID> <flags> <level>` |
+| raw decode | `RawTrace.raw.csv` next to the ETL |
+| process snapshot | `ActiveProcessesSnapshot.json` next to the ETL - PID, image path and token integrity, written on `-Stop` |
+| normalized CSV | `NativeWritablePaths.csv` (UI script) / the `-OutputPath` of `ParseEtwTrace.ps1` |
+| parser feed | `writable_paths.json` next to the CSV |
+
+**Commands.** The UI script wraps these; this is what actually runs:
+
+```powershell
+# resolve each provider name to a GUID (missing providers are skipped and reported)
+logman.exe query providers "Microsoft-Windows-Kernel-File"
+
+# start and stop the session
+logman.exe create trace NativeRedTeamTrace -pf "C:\cap\etw_providers.txt" -o "C:\cap\RawTrace.etl" -ets
+logman.exe stop NativeRedTeamTrace -ets
+
+# decompile the ETL to CSV
+tracerpt.exe "C:\cap\RawTrace.etl" -o "C:\cap\RawTrace.raw.csv" -of CSV -y
+```
+
+```powershell
+# end to end with the UI-downloaded script
+.\NativeTrace.ps1 -Start -EtlPath "C:\cap\RawTrace.etl" -OutputPath "C:\cap\NativeWritablePaths.csv"
+.\NativeTrace.ps1 -Stop  -EtlPath "C:\cap\RawTrace.etl" -OutputPath "C:\cap\NativeWritablePaths.csv"
+
+# or the skill pair
+.\CaptureNativeTrace.ps1 -Start -OutputPath "C:\cap\RawTrace.etl"
+.\CaptureNativeTrace.ps1 -Stop  -OutputPath "C:\cap\RawTrace.etl"
+.\ParseEtwTrace.ps1 -EtlPath "C:\cap\RawTrace.etl" -OutputPath "C:\cap\NativeWritablePaths.csv"
+```
+
+**Procmon instead.** The live capture and the PML-to-CSV conversion are two command lines:
+
+```bat
+Procmon64.exe /AcceptEula /Quiet /Minimized /BackingFile C:\cap\trace.pml
+Procmon64.exe /Terminate
+Procmon64.exe /AcceptEula /Quiet /OpenLog "C:\cap\trace.pml" /SaveAs "C:\cap\trace.csv"
+```
+
+Boot logging is toggled in the UI (Options -> Enable Boot Logging), then the boot log is saved after the reboot and converted with the same `/OpenLog` / `/SaveAs` pair. The CSV goes straight into the parser:
+
+```powershell
+.\ParseProcmonTraceTestWritablePaths.ps1 -CsvPath "C:\cap\trace.csv" -OutputPath "C:\cap\writable_paths.json"
+```
+
+**Providers.** All eight are enabled at the full keyword/level mask:
+
+| Provider | Events we want | What the pipeline takes | How it is used later |
+|---|---|---|---|
+| `Microsoft-Windows-Kernel-File` | CreateFile, ReadFile, WriteFile, SetDispositionInformationFile, SetRenameInformationFile, QueryDirectory, image load | path, operation direction, result (`NAME NOT FOUND`, `PATH NOT FOUND`, `ACCESS DENIED`), PID/TID | the path rows: plant, hijack, TOCTOU, read-side. E.g. a SYSTEM `CreateFile` (Read) on `...\Vendor\plugin.dll` returning `NAME NOT FOUND` is the `Binary_Plant_HighPriv` candidate for the next run. |
+| `Microsoft-Windows-Kernel-Registry` | RegOpenKey, RegQueryValue, RegSetValue, RegCreateKey, RegDeleteKey/Value | full key path, result, PID/TID | registry-driven leads: service `ImagePath`, IFEO, CLSID `InprocServer32`, Run keys. E.g. `RegQueryValue` on `HKLM\...\Services\vgc\ImagePath` -> `Service_BinaryPath`. |
+| `Microsoft-Windows-Kernel-Process` | process start/stop, image load | PID/PPID, image path | the PID -> process map the normalizer joins `Process Name` on (and the fallback when the snapshot is missing); image loads tie a binary to the process that loaded it. |
+| `Microsoft-Windows-Kernel-Object` | object manager handle/object events | object namespace paths (`\BaseNamedObjects\...`, `\Sessions\<n>\BaseNamedObjects\...`) | section/mutex/symlink rows -> cross-IL section and handle-based leads (`Section_Read_CrossIL`, handle leaks). |
+| `Microsoft-Windows-Security-Auditing` | token/handle audit | audit records in the ETL | captured for the audit record, not turned into path rows today (there is no file path to normalize). |
+| `Microsoft-Windows-RPC` | RPC client/server call start/stop | interface UUID + opnum per call, keyed by PID/TID | the normalizer attaches `RPC_Context: Interface=... OpNum=...` to the thread's I/O rows between call start and stop -> `RPC_Unauthenticated_PathSink` context. |
+| `Microsoft-Windows-COMRuntime` | COM activation | CLSID / activation, per thread | `COM_Context` on the same rows -> COM hijack context (`COM_HKLM_Hijack`, `COM_Hijack_HKCU`). |
+| `Microsoft-Windows-WMI-Activity` | WMI provider activity | namespace + provider (and PID attribution for `wmiprvse.exe`) | `WMI_Context` -> `WMILocalSystemHost_Sink` context. |
+
+The two HID providers (`hidclass.sys`, `hidusb.sys`) are WPP, not manifest providers; the next block covers them.
+
+</details>
+
+<details>
+<summary><strong>Technical details: ETW vs WPP, and the HID trace decode</strong></summary>
+
+**ETW vs WPP in brief.** ETW is Windows' built-in event tracing. A manifest-based provider describes its events in a schema - provider GUID, event ID, level, typed fields - so a consumer can print every field by name. WPP (Windows software trace preprocessor) is the older, compile-time facility many kernel drivers still use: the driver is instrumented with tracing macros and emits compact binary messages whose format is described not by a manifest but by the driver's **PDB symbols**. The ETW machinery carries those bytes fine, but a normal consumer has nothing to decode them against, which is why `tracerpt` prints `Unknown` for WPP events.
+
+**TMF.** A Trace Message Format file is the missing description: generated from the driver's PDB, it holds the message strings and field types for each WPP trace point. `tracefmt` reads the ETL against a directory of TMFs and prints the events in readable form.
+
+**The decode chain.**
+
+1. Read the CodeView (`RSDS`) record from the driver image - GUID, age, PDB name.
+2. Download the matching PDB from the Microsoft symbol server (cached under `wpp_decode\symbols\`).
+3. `tracepdb -f <pdb> -p <tmfdir>` generates the TMFs.
+4. `tracefmt <etl> -o <txt> -p <tmfdir>` decodes the ETL. The ETL is a positional argument; `-i` means "resolve images" and is a common wrong turn.
+5. Count decoded vs. `Unknown(...)` lines - a remainder usually means a missing TMF for that driver build.
+
+**Why HID needs it.** `hidclass.sys` and `hidusb.sys` are WPP providers. `-HidOnly` records just those two (small ETL); `-IncludeHidWpp` adds them to the normal trace; `-NoDecode` (skill script) suppresses the automatic decode on `-Stop`. What the events give you, per HID class/miniport operation: the collection's **FDO** - the Functional Device Object, i.e. the device object the function driver creates on top of the bus driver's Physical Device Object; for HID that is the `\Device\HID#VID_...&COLxx` collection - with its identity (`InstancePath`, `Service`, `UpperFilters`/`LowerFilters`, `UsagePage`/`Usage`), plus `OpenCount`, `NumPendingReads`, `NumReadReports`, `LastReadReportTime`/`Status`.
+
+These are state snapshots (rundown), not per-open attribution. "Who opened this device" comes from the point-in-time handle audit, or the optional `ProcmonSecDrv` device-access bridge.
+
+</details>
+
 ### 2. Parse - and the part many gets wrong
 
 The parser (`Parse-ProcmonWriteables`) is where many naive tools miss out, because it is easy to answer the wrong question. "Is this path writable?" is ambiguous. Writability (or more accurately accessibility) depends on **who** and **what** it's asking:
@@ -290,6 +382,84 @@ The primitive list has grown well past the original "plant a DLL" case. Grouped 
 | ACL abuse | `Arbitrary_DACL_Overwrite`, `ACL_WriteDac_WriteOwner`, `BackupSemantics_DACL_Bypass`, `Leaked_Privileged_Handle` |
 
 There is also a kernel-audit driver in the tree (`ProcmonSecDrv`) for the cases where a trace cannot attribute a device read - an optional, research-grade component, not required for the normal pipeline.
+
+<details>
+<summary><strong>Technical details: how one event wins the path (best-event scoring)</strong></summary>
+
+The parser streams the CSV through a native C# aggregator that keeps one record per canonical path and replaces it whenever a higher-scoring event arrives. The score is a weighted sum, not a rule:
+
+| Signal | Weight |
+|---|---|
+| Consumer integrity SYSTEM / Protected (rank >= 5) | +220 |
+| Consumer integrity High (rank 4) | +180 |
+| Operation direction is Write (including a write-access `DeviceIoControl`) | +100 |
+| Result `NAME NOT FOUND` | +25 |
+| Result `PATH NOT FOUND` | +20 |
+| Result mentions `REPARSE` | +10 |
+| Operation `Load Image` | +60 |
+| `IsPagingIO` (Cache Manager dirty-page flush) | -80 |
+| Kernel/cache-manager attribution | -30 |
+| `OpenReparsePoint` / `OpenLink` already set | -5 each |
+
+So one SYSTEM `WriteFile` that returned `NAME NOT FOUND` outranks a hundred earlier medium-IL reads of the same path. The winning event is what the lead displays - `Operation`, `Result`, `Integrity`, `Impersonating`, `Detail`, `Time`, `Source` - and the rest survive only as counters.
+
+</details>
+
+<details>
+<summary><strong>Technical details: the three perspectives</strong></summary>
+
+Writability is evaluated against three hypothetical tokens, all sharing the same ACL walk:
+
+- **LowPriv** - a standard-user token with no admin SID.
+- **MediumILAdmin** - the filtered admin token (admin SID is deny-only, medium integrity).
+- **HighILAdmin** - an elevated admin token at high integrity.
+
+Details that matter for correctness:
+
+- Only **pure write bits** count: `WriteData | AppendData` for files, `FILE_ADD_FILE` vs `FILE_ADD_SUBDIRECTORY` for directories, `KEY_SET_VALUE` vs `KEY_CREATE_SUB_KEY` for registry keys. The earlier rev ANDed against `Modify`/`FullControl` union masks (which contain read bits) and produced dozens of false plants across the Windows tree.
+- **Conditional ACEs (`XA`)** are pre-scanned with the full auxiliary-bit mask, so a conditional allow is not missed.
+- **Integrity labels**: paths under `\Windows\System32`, `\Program Files`, `\WinSxS` are tagged high-label, because MIC no-write-up blocks a medium-IL admin regardless of the ACL.
+- **Own SID**: the running user's own grants count for whichever perspective applies, and the parser propagates whether its own token is admin-latent (admin SID present, filtered) or admin-elevated.
+- **Monotonicity**: `LowPriv` is a subset of `MediumILAdmin`, which is a subset of `HighILAdmin`. A path writable from LowPriv is therefore also writable from the other two; the reverse is not true.
+- **`HKCR` is a merged view** - it is resolved to the real hive before any verdict, and protected COM containers are excluded.
+
+</details>
+
+<details>
+<summary><strong>Technical details: the lead object and its tag set</strong></summary>
+
+Every high-confidence lead carries, at minimum:
+
+- `ExploitPrimitive`, `OperationDirection`, `SqosLevel`
+- `EffectivePrincipal` (whose NTLMv2 would hit the wire: user / `MACHINE$` / service account)
+- `Integrity`, `HighestIntegrity`, `Impersonating`
+- `OpenReparsePoint` / `AllOpenReparsePoint`, `OpenLink` / `AllOpenLink`
+- `AnyPrivRead`, `AnyPrivWrite`
+- `Severity`, `Type`, `DetailedReason`
+- `EscalationCategories` (ordered) and `EscalationCategory` (primary, kept for compatibility)
+
+The tag set is computed from **every** writability perspective plus the consumer's integrity, with primitive-specific overrides for single-boundary families (coercion, LOLBin, read-side). A tag is added only when its own perspective flag is set - never inferred from another. Priority order (primary first):
+
+`RCE_Lateral` > `Sandbox_Escape` > `LPE` > `UAC_Bypass` > `Admin_To_System` > `Proxy_Execution` > `Credential_Capture` > `Information_Disclosure` > `Persistence` > `Same_Level` > `Unknown`
+
+So a genuine low-priv LPE on a SYSTEM consumer usually carries `["LPE", "UAC_Bypass", "Admin_To_System"]`; an admin-only path carries `["UAC_Bypass", "Admin_To_System"]` or just `["Admin_To_System"]`; a per-user COM/env/UIPI surface carries only `["UAC_Bypass"]`. Non-DACL pseudo-paths (`HWND://`, `Handle://`, `Process://`, `DeviceKey://`) keep one explicit tag.
+
+`RPC_Context` is recorded as a **thread-level correlation**, not proof that a path flowed through the call, and severity follows the observed operation.
+
+</details>
+
+<details>
+<summary><strong>Technical details: severity, suppression and the numbers</strong></summary>
+
+**Severity follows the boundary.** A lead whose highest boundary is `UAC_Bypass` is capped at Medium, because the attacker already needed local admin. `RCE_Lateral` and confirmed `LPE` reach Critical/High; read-side findings rank below escalation.
+
+**Suppression** is a first-class list, each entry with an investigation behind it. Among the rules: paging-I/O and kernel/cache-manager attribution are not execution; scan-not-load; same-user/own-profile and own-hive writes are not escalation; a non-impersonating consumer touching `HKCU` proves nothing; parent-directory write does not imply child-target write; `OpenReparsePoint`/`OpenLink` correctly set by the service is not a weakness; LOLBin matches are gated by the extensions a LOLBin actually executes; protected `\Microsoft\Windows\` task trees and DCOM `Interactive User` AppIDs do not fire; a service's SCM security descriptor is not confused with a device security descriptor. Phase 4.1 fixed thirteen of these (FP-1..FP-13).
+
+**Where things go:** confirmed-by-heuristic leads -> `high_confidence_leads.json`; ambiguous cases -> `cognitive_review_queue.json` (the UI's Cognitive Review Queue); static follow-up -> `ida_mcp_verification_queue.json` + `Static_Verification_Report.md`.
+
+**Benchmarks.** A 1 GB Procmon bootlog with 6,054,550 events: parser reduced 73,404 candidate canonical paths to 20,723; the analyzer reduced 9,517 raw leads (4,553 after dedup) to **91** (`73 LPE`, `13 Admin_To_System`, `3 RCE_Lateral`, `2 Proxy_Execution`). Subsystem enrichment after FP-1..FP-6 went from 134 direct leads to 3. Analyzer test suite: 31/31 primitives passing. The run described in the post - one device reboot plus five minutes of the bundled ETW scripts - produced **88** high-confidence leads.
+
+</details>
 
 ### 5. Triage
 

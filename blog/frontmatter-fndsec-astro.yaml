@@ -1,0 +1,8 @@
+---
+title: "Fishing for Leads: Vibe-Coding an Agentic Windows Research Pipeline"
+description: "An experiment in vibe-coding an agentic research platform that turns Procmon and ETW traces into ranked, exploitability-aware Windows vulnerability leads."
+date: 2026-12-13T10:00:00Z
+updated: 2026-12-15
+authors: ["hoshea-yarden"]
+tags: ["Tool", "Windows", "Security Research", "Procmon", "ETW", "AI"]
+---
