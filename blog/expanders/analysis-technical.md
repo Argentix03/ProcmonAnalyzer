@@ -1,8 +1,6 @@
 <!--
   EXPANDABLE TECHNICAL DETAILS - ANALYSIS
-  Insert this block at the end of "### 4. Analyze - 60+ primitives, one severity model",
-  after the ProcmonSecDrv sentence.
-  Four collapsed blocks: scoring, perspectives, the lead object, suppression/benchmarks.
+  Extracted from blog/traceanalyzresearch.md.
 -->
 
 <details>

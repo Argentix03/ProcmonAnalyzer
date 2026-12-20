@@ -1,9 +1,6 @@
 <!--
   EXPANDABLE TECHNICAL DETAILS - CAPTURE
-  Insert this block at the end of "### 1. Capture" in the post, after the
-  "The capture layer is intentionally boring..." sentence.
-  Two collapsed blocks: the ETW capture (names, commands, providers) and
-  ETW-vs-WPP / HID decoding.
+  Extracted from blog/traceanalyzresearch.md.
 -->
 
 <details>
@@ -20,6 +17,7 @@
 | process snapshot | `ActiveProcessesSnapshot.json` next to the ETL - PID, image path and token integrity, written on `-Stop` |
 | normalized CSV | `NativeWritablePaths.csv` (UI script) / the `-OutputPath` of `ParseEtwTrace.ps1` |
 | parser feed | `writable_paths.json` next to the CSV |
+| USB / wireless decode | `usb_events.json` / `wireless_events.json` next to the ETL, plus `<etl>.usb.decoded.txt` / `<etl>.wireless.decoded.txt` |
 
 **Commands.** The UI script wraps these; this is what actually runs:
 
@@ -44,6 +42,10 @@ tracerpt.exe "C:\cap\RawTrace.etl" -o "C:\cap\RawTrace.raw.csv" -of CSV -y
 .\CaptureNativeTrace.ps1 -Start -OutputPath "C:\cap\RawTrace.etl"
 .\CaptureNativeTrace.ps1 -Stop  -OutputPath "C:\cap\RawTrace.etl"
 .\ParseEtwTrace.ps1 -EtlPath "C:\cap\RawTrace.etl" -OutputPath "C:\cap\NativeWritablePaths.csv"
+
+# USB / wireless layers
+.\CaptureNativeTrace.ps1 -Start -OutputPath "C:\cap\usb.etl" -IncludeUsb -IncludeUsbPayload
+.\CaptureNativeTrace.ps1 -Start -OutputPath "C:\cap\wlan.etl" -IncludeWireless
 ```
 
 **Procmon instead.** The live capture and the PML-to-CSV conversion are two command lines:
@@ -72,6 +74,8 @@ Boot logging is toggled in the UI (Options -> Enable Boot Logging), then the boo
 | `Microsoft-Windows-RPC` | RPC client/server call start/stop | interface UUID + opnum per call, keyed by PID/TID | the normalizer attaches `RPC_Context: Interface=... OpNum=...` to the thread's I/O rows between call start and stop -> `RPC_Unauthenticated_PathSink` context. |
 | `Microsoft-Windows-COMRuntime` | COM activation | CLSID / activation, per thread | `COM_Context` on the same rows -> COM hijack context (`COM_HKLM_Hijack`, `COM_Hijack_HKCU`). |
 | `Microsoft-Windows-WMI-Activity` | WMI provider activity | namespace + provider (and PID attribution for `wmiprvse.exe`) | `WMI_Context` -> `WMILocalSystemHost_Sink` context. |
+
+**USB and wireless providers (opt-in).** `-IncludeUsb` adds the USB stack providers (USB-USBXHCI, -UCX, -USBHUB3, -MAUSBHOST, -USBPORT, -USBHUB, -CCID, -USBVideo, TerminalServices-ClientUSBDevices, TerminalServices-ServerUSBDevices, USB Storage Driver Tracing Provider); header/transfer keywords by default, `FullDataBusTrace` when `-IncludeUsbPayload` is set. `-IncludeWireless` / `-WirelessOnly` add eight Bluetooth/WLAN providers (BTHPORT, BTHUSB, Bluetooth-Policy, BthLEPrepairing, WLAN-AutoConfig, WLAN-Driver, NWiFi, WlanConn). Both layers are device-level evidence (no client PID); on stop they decode into `usb_events.json` / `wireless_events.json` via `Parse-UsbTrace` / `Parse-WirelessTrace`. Payload is capped at 4 KB per event and `-ExcludeClasses` withholds device classes.
 
 The two HID providers (`hidclass.sys`, `hidusb.sys`) are WPP, not manifest providers; the next block covers them.
 

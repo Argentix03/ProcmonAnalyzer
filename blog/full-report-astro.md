@@ -2,7 +2,7 @@
 title: "Fishing for Leads: Vibe-Coding an Agentic Windows Research Pipeline"
 description: "An experiment in vibe-coding an agentic research platform that turns Procmon and ETW traces into ranked, exploitability-aware Windows vulnerability leads."
 date: 2026-12-13T10:00:00Z
-updated: 2026-12-15
+updated: 2026-12-20
 authors: ["hoshea-yarden"]
 tags: ["Tool", "Windows", "Security Research", "Procmon", "ETW", "AI"]
 ---
@@ -10,7 +10,7 @@ tags: ["Tool", "Windows", "Security Research", "Procmon", "ETW", "AI"]
 ## TL;DR
 
 - I wanted to see what I could build by **vibe coding** during the current AI-for-security-research hype, so I wrote a small agentic auto-research platform for Windows traces: **TraceAnalyzeResearch**.
-- It takes Procmon or ETW captures, finds **objects a low-privileged user can influence that privileged processes consume**, classifies them across **60+ exploitation primitives**, and produces triageable leads with research prompts an agent can execute against.
+- It takes Procmon or ETW captures, finds **objects a low-privileged user can influence that privileged processes consume**, classifies them across **80+ exploitation primitives**, and produces triageable leads with research prompts an agent can execute against.
 - One short device-restart Procmon bootlog plus **5 minutes** of the bundled ETW scripts produced **88 high-confidence leads**, and from those I have so far **confirmed 3 vulnerabilities** with working PoCs on a clean machine - each one verified by me with my own eyes, plus my own investigation until I personally understood the bug and the exploit the agent produced:
   - **TOCTOU race condition in the ASUS update service** (I have an ASUS monitor and motherboard): a timed replacement, in a staging download directory, of specific DLLs - after the signature and hash verifications - which are then copied over to a privileged installation directory.
   - **Arbitrary kernel read/write via weak signature verification** for service communication with ASUS processes: an IPC request to the service that exposes sensitive driver IOCTLs, including kernel memory read and write.
@@ -73,6 +73,7 @@ Everything else - the object types, the type of access, the primitives, the enri
 - **COM and registry**
   - `COM_HKLM_Hijack` - a high-IL consumer activates a CLSID whose `LocalServer32`/`InprocServer32` path is writable by a lower-IL principal (planted server or DLL substitution).
   - `COM_Hijack_HKCU` - a high-IL process resolves COM through HKCU (or a merged HKCR view backed by HKCU), letting a lower-IL user shadow the registration.
+  - `Env_Hijack_HKCU` - a user-writable HKCU environment value (`windir`/`SystemRoot`/`Path`/`PSModulePath`) is consumed by an auto-elevating high-IL process (SilentCleanup-style) -> UAC bypass.
   - `Registry_Data_Path_Reference` - a high-IL process reads a path or command from a registry value writable by a lower-IL principal (config poisoning, unquoted command).
   - `Config_Poison` - a high-IL process parses an XML/INI/JSON config from a user-writable directory that selects a binary, plugin, or script path.
   - `IFEO_Debugger` - `Image File Execution Options\<image>\Debugger` points at a path writable by a lower-IL principal, so the debugger runs in place of the image.
@@ -85,9 +86,10 @@ Everything else - the object types, the type of access, the primitives, the enri
 - **IPC**
   - `Pipe_Hijack` - a high-IL client connects to a named pipe whose name a lower-IL principal can pre-create (squatting), receiving the privileged connection and any payload.
   - `Pipe_Client_IPC_Sink` - a high-IL server accepts a path, command, or ID over a pipe and acts on it without validating the peer's token or integrity.
+  - `Pipe_Client_Read` - a high-IL process reads from a named pipe whose server a lower-IL principal controls, so attacker-chosen bytes are consumed at high IL.
   - `Pipe_Instance_Squat` - the attacker wins the pipe instance/name race before the legitimate server creates it, so the privileged client talks to the attacker's instance.
   - `RPC_Unauthenticated_PathSink` - an RPC interface or method reachable without impersonation takes a UNC path or command the attacker controls.
-  - `WMILocalSystemHost_Sink` - a WMI provider hosted in a SYSTEM process accepts a path or command from a lower-IL caller.
+  - `WMI_LocalSystemHost_Sink` - a WMI provider hosted in a SYSTEM process accepts a path or command from a lower-IL caller.
   - `DCOM_Privileged_Activation` - a DCOM class running as SYSTEM/LocalService is activatable by a lower-IL user (weak AppID launch or activation ACL).
   - `UIPI_HighIL_MessageSink` - a high-IL window or message-only window processes messages from a lower-IL sender, letting the attacker drive privileged behavior.
 - **Coercion**
@@ -97,6 +99,8 @@ Everything else - the object types, the type of access, the primitives, the enri
   - `Theme_NTLM_Coerce` - a `.theme` or `.msstyles` file references a UNC path, coercing an authentication from the theme service.
 - **Devices and HID**
   - `Device_Handle_Read` - a lower-IL process can open a device handle (weak DACL) that exposes privileged state or input.
+  - `Hid_Device_Handle_Read` - a process holds a read handle to a catalogued key-state mirror at audit time (`device_handles.json`); High when the holder is non-privileged.
+  - `Device_Read_Observed` - a lower-IL process opened a device and read from it in the trace (`device_access.json`), without a privileged consumer.
   - `Hid_DeviceStateLeak` - a HID collection exposes per-key keystate to a user-readable interface (shared memory, IOCTL, or report descriptor).
   - `Hid_InputCapture_SystemTLC` - a HID top-level collection is opened system-wide, so input from all sessions is mirrored to a lower-IL reader.
   - `Hid_InputCapture_SharedTLC` - a shared TLC (multi-session device) exposes another session's input.
@@ -109,10 +113,12 @@ Everything else - the object types, the type of access, the primitives, the enri
   - `ApplicationConfig_Secret` - a config file readable by a lower-IL principal contains a credential or key.
   - `ProcessMemory_Read_CrossIL` - a lower-IL process can open a higher-IL process with `PROCESS_VM_READ` (weak DACL or missing PPL).
   - `Section_Read_CrossIL` - a shared section (file mapping or section object) is mappable read across integrity levels.
+  - `SharedSection_MemoryTamper` - a named section under `\BaseNamedObjects\` (or `\Sessions\<n>\BaseNamedObjects\`) is writable by a lower-IL principal and consumed by a higher-IL process.
   - `CredentialFile_Readable` - a credential store (SAM hive, LSA secrets, DPAPI blob) is readable by a lower-IL principal through the file ACL.
 - **Execution and persistence**
   - `ScheduledTask_Plant` - a task definition (XML) or action binary is writable by a lower-IL principal, so the task executes attacker content.
   - `ScheduledTask_OnDemand_Run` - a task runnable on demand by a lower-IL user executes a path the user controls.
+  - `Service_OnDemand_Trigger_Chain` - a privileged service can be started on demand by a lower-IL principal (service trigger / SCM rights), so its start path or trigger chain is reachable.
   - `LOLBin_Proxy` - a signed LOLBin (installer or utility) loads or executes an attacker-controlled file via command-line or path redirection.
   - `WebShell_Plant` - a web root writable by a lower-IL principal allows dropping a shell.
   - `AutoRun_Persistence` - an autorun or persistence key points at a user-writable path or reparse target.
@@ -125,7 +131,16 @@ Everything else - the object types, the type of access, the primitives, the enri
   - `Leaked_Privileged_Handle` - a high-IL process duplicates or leaks a handle into a lower-IL process (inheritance, `DuplicateHandle`).
   - `Arbitrary_Delete_ConfigMsi_LPE` - a high-IL process deletes an attacker-named config or MSI file, letting the attacker re-create it with different content.
   - `Arbitrary_Move_FileRename` - a high-IL process moves or renames an attacker-controlled file, redirecting the target path.
-
+- **USB device layer**
+  - `Usb_Vendor_Channel_Traffic` - vendor-type control requests, or bulk/interrupt traffic on a vendor-only interface (usage page >= 0xFF00 / class 0xFF, no generic-desktop collection).
+  - `Usb_Descriptor_Mismatch` - a HID/input usage claim (or HID class 0x03) paired with a bulk endpoint, or a HID collection on a non-HID binding.
+  - `Usb_Device_Input_Uncorrelated` - captured interrupt-IN payload on a vendor-only key-state mirror (`MirrorSignature=true`, no generic-desktop collection); payload-gated.
+  - `Usb_Payload_Information_Disclosure` - clear-text credential/token/payment/PII markers in captured payload; categories and counts only, raw values stay in `usb_events.json`.
+  - `Usb_Redirected_Device` - a TerminalServices USB redirection event (client/server device redirection path).
+  - `Usb_Stack_Driver_Outdated` - the traced device uses a non-Microsoft driver or one older than the host OS (inventory context, not an exploit).
+- **Sandbox and trust**
+  - `AppContainer_Sandbox_Escape` - a resource controllable from an AppContainer / Low-IL sandbox is consumed by a Medium/High/System process.
+  - `Cert_Plant` - a certificate (`.cer`/`.pfx` or AuthRoot store) can be planted where a privileged component trusts it.
 </details>
 
 This post is about the platform, what it can find, how to use it, and where it is still weak. I am deliberately not covering details of specific vulnerabilities it found; those are in vendor hands and may or may not get their own write-ups in the future.
@@ -187,7 +202,7 @@ At a high level, TraceAnalyzeResearch is a pipeline:
 ```
   capture             parse                    enrich                 analyze             triage            research
 +---------+      +--------------+      +--------------------+      +------------+      +----------+      +-----------+
-| Procmon |      | best-event   |      | device handles     |      | 60+        |      | category |      | per-lead  |
+| Procmon |      | best-event   |      | device handles     |      | 80+        |      | category |      | per-lead  |
 | WPP     |----->| scoring      |----->| HID                |----->| primitives |----->| filters  |----->| workspace |
 | ETW     |      | ACL          |      | object sensitivity |      | severity   |      | prompt   |      | agent     |
 | traces  |      | perspectives |      | credentials        |      | escalation |      | modal    |      | verdict   |
@@ -202,6 +217,8 @@ Two supported paths:
 
 - **Procmon**: filter to file and registry activity, enable the optional columns the analyzer reads (`Detail`, `Integrity`, `Impersonating`, `Result`, `Operation`, `Process Name`, `Time of Day`, `Path`), then save as CSV. A bootlog works and is where the most interesting service behavior lives.
 - **Native ETW**: a bundled `NativeTrace.ps1` records file, registry, process, security, RPC, COM, and WMI events and emits a CSV in the same shape, with no Procmon dependency. It also has a HID-only mode for device research (`-HidOnly`) and a WPP decode path for HID class/miniport traces.
+- **USB device layer**: `-IncludeUsb` records URB headers and vendor requests (no payload); `-IncludeUsb -IncludeUsbPayload` adds payload (capped at 4 KB per event), and `-ExcludeClasses` withholds classes. `-Stop` decodes to `<etl>.usb.decoded.txt` and `usb_events.json` via `Parse-UsbTrace`.
+- **Bluetooth / WLAN**: `-IncludeWireless` adds the eight wireless providers, or `-WirelessOnly` for a small ETL; `-Stop` decodes to `<etl>.wireless.decoded.txt` and `wireless_events.json` via `Parse-WirelessTrace`.
 
 The capture layer is intentionally boring. Everything interesting happens after it.
 
@@ -219,6 +236,7 @@ The capture layer is intentionally boring. Everything interesting happens after 
 | process snapshot | `ActiveProcessesSnapshot.json` next to the ETL - PID, image path and token integrity, written on `-Stop` |
 | normalized CSV | `NativeWritablePaths.csv` (UI script) / the `-OutputPath` of `ParseEtwTrace.ps1` |
 | parser feed | `writable_paths.json` next to the CSV |
+| USB / wireless decode | `usb_events.json` / `wireless_events.json` next to the ETL, plus `<etl>.usb.decoded.txt` / `<etl>.wireless.decoded.txt` |
 
 **Commands.** The UI script wraps these; this is what actually runs:
 
@@ -243,6 +261,10 @@ tracerpt.exe "C:\cap\RawTrace.etl" -o "C:\cap\RawTrace.raw.csv" -of CSV -y
 .\CaptureNativeTrace.ps1 -Start -OutputPath "C:\cap\RawTrace.etl"
 .\CaptureNativeTrace.ps1 -Stop  -OutputPath "C:\cap\RawTrace.etl"
 .\ParseEtwTrace.ps1 -EtlPath "C:\cap\RawTrace.etl" -OutputPath "C:\cap\NativeWritablePaths.csv"
+
+# USB / wireless layers
+.\CaptureNativeTrace.ps1 -Start -OutputPath "C:\cap\usb.etl" -IncludeUsb -IncludeUsbPayload
+.\CaptureNativeTrace.ps1 -Start -OutputPath "C:\cap\wlan.etl" -IncludeWireless
 ```
 
 **Procmon instead.** The live capture and the PML-to-CSV conversion are two command lines:
@@ -271,6 +293,8 @@ Boot logging is toggled in the UI (Options -> Enable Boot Logging), then the boo
 | `Microsoft-Windows-RPC` | RPC client/server call start/stop | interface UUID + opnum per call, keyed by PID/TID | the normalizer attaches `RPC_Context: Interface=... OpNum=...` to the thread's I/O rows between call start and stop -> `RPC_Unauthenticated_PathSink` context. |
 | `Microsoft-Windows-COMRuntime` | COM activation | CLSID / activation, per thread | `COM_Context` on the same rows -> COM hijack context (`COM_HKLM_Hijack`, `COM_Hijack_HKCU`). |
 | `Microsoft-Windows-WMI-Activity` | WMI provider activity | namespace + provider (and PID attribution for `wmiprvse.exe`) | `WMI_Context` -> `WMILocalSystemHost_Sink` context. |
+
+**USB and wireless providers (opt-in).** `-IncludeUsb` adds the USB stack providers (USB-USBXHCI, -UCX, -USBHUB3, -MAUSBHOST, -USBPORT, -USBHUB, -CCID, -USBVideo, TerminalServices-ClientUSBDevices, TerminalServices-ServerUSBDevices, USB Storage Driver Tracing Provider); header/transfer keywords by default, `FullDataBusTrace` when `-IncludeUsbPayload` is set. `-IncludeWireless` / `-WirelessOnly` add eight Bluetooth/WLAN providers (BTHPORT, BTHUSB, Bluetooth-Policy, BthLEPrepairing, WLAN-AutoConfig, WLAN-Driver, NWiFi, WlanConn). Both layers are device-level evidence (no client PID); on stop they decode into `usb_events.json` / `wireless_events.json` via `Parse-UsbTrace` / `Parse-WirelessTrace`. Payload is capped at 4 KB per event and `-ExcludeClasses` withholds device classes.
 
 The two HID providers (`hidclass.sys`, `hidusb.sys`) are WPP, not manifest providers; the next block covers them.
 
@@ -315,6 +339,8 @@ On the **what** side, every lead is keyed to the research prompt it feeds:
 - **Proxy execution / LOLBin** - a signed binary loads or launches attacker content, so execution is attributed to a trusted image.
 - **Admin -> SYSTEM / kernel** - local admin -> SYSTEM or ring 0; driver IOCTL surfaces, service trust boundaries, and PPL gaps.
 - **Read-side disclosure** - no escalation; privileged state or secrets readable across the boundary (process memory, handles, HID input, credential stores).
+- **Sandbox escape** - AppContainer / LPAC / Low-IL -> Medium / High / System; objects and IPC reachable from inside a restricted token.
+- **USB device layer** - device-level USB evidence (vendor channels, descriptor mismatches, redirected devices) without client-PID attribution.
 
 It also does some boring early triage work:
 
@@ -333,12 +359,13 @@ Traces only see what the process did. They do not see what else the host exposes
 - **device-handle audit** - which processes hold handles to interesting devices, and what kind of device (catalog bootstrap + point-in-time holders);
 - **HID catalog** - HID collections, their top-level collections, and who owns them;
 - **credential surfaces** - readable credential stores, DPAPI material, saved credentials;
+- **device inventories** - USB devices (`Get-UsbInventory.ps1`), Bluetooth/WLAN adapters and paired devices (`Get-WirelessInventory.ps1`), and a generic class inventory (`Get-DeviceInventory.ps1 -Class <id>|all`: printers/spooler, TPM/smartcard, storage/removable, camera/audio, network adapters, Thunderbolt/PCIe/DMA, display/GPU, HID-extended, firmware/UEFI, virtual devices) into `device_inventory.json`;
 - **subsystem DACLs** - service, scheduled task, DCOM, WMI, and process security descriptors;
 - **misc scans** (opt-in) - host-state context that is *never* merged into the lead queue.
 
 These run automatically on upload (and can be re-run from the UI). They are what let the analyzer say "this pipe has a permissive DACL" or "this device can be opened by a low-integrity process", rather than guessing from the trace alone.
 
-### 4. Analyze - 60+ primitives, one severity model
+### 4. Analyze - 80+ primitives, one severity model
 
 The analyzer (`Analyze-ExecutionLeads`) is a rule engine over the parsed paths and the enriched context. Each rule is a named primitive; each lead carries:
 
@@ -365,14 +392,16 @@ The primitive list has grown well past the original "plant a DLL" case. Grouped 
 | Area | Examples |
 |---|---|
 | Binary / DLL planting | `Binary_Plant_HighPriv`, `Dependency_Hijack`, `Signature_TOCTOU_Bypass`, `SxS_DotLocal`, `Electron_AsarTamper` |
-| COM & registry | `COM_HKLM_Hijack`, `COM_Hijack_HKCU`, `Registry_Data_Path_Reference`, `Config_Poison`, `Service_BinaryPath`, `IFEO_Debugger` |
+| COM & registry | `COM_HKLM_Hijack`, `COM_Hijack_HKCU`, `Env_Hijack_HKCU`, `Registry_Data_Path_Reference`, `Config_Poison`, `Service_BinaryPath`, `IFEO_Debugger` |
 | Races & reparse | `CheckThenUse_Reparse_TOCTOU`, `File_DeleteChild_Recreate`, `Parent_Directory_Reparse_Bypass`, `Oplock_ArbitraryWrite` |
-| IPC | `Pipe_Hijack`, `Pipe_Client_IPC_Sink`, `Pipe_Instance_Squat`, `RPC_Unauthenticated_PathSink`, `WMILocalSystemHost_Sink`, `DCOM_Privileged_Activation` |
+| IPC | `Pipe_Hijack`, `Pipe_Client_IPC_Sink`, `Pipe_Client_Read`, `Pipe_Instance_Squat`, `RPC_Unauthenticated_PathSink`, `WMI_LocalSystemHost_Sink`, `DCOM_Privileged_Activation` |
 | Coercion | `SMB_Coercion`, `URL_NTLM_Coerce`, `DesktopIni_Coerce`, `Theme_NTLM_Coerce` |
-| Device / HID | `Device_Handle_Read`, `Hid_DeviceStateLeak`, `Hid_InputCapture_SystemTLC`, `Hid_CommandChannel_Write`, `Kernel_Device_IOCTL_Surface` |
-| Secrets | `CredentialFile_Readable`, `RegistrySecret_Readable`, `ApplicationConfig_Secret`, `ProcessMemory_Read_CrossIL`, `Section_Read_CrossIL` |
-| Execution / persistence | `ScheduledTask_Plant`, `ScheduledTask_OnDemand_Run`, `LOLBin_Proxy`, `WebShell_Plant`, `AutoRun_Persistence` |
+| Device / HID | `Device_Handle_Read`, `Hid_Device_Handle_Read`, `Device_Read_Observed`, `Hid_DeviceStateLeak`, `Hid_InputCapture_SystemTLC`, `Hid_CommandChannel_Write`, `Kernel_Device_IOCTL_Surface` |
+| Secrets | `CredentialFile_Readable`, `RegistrySecret_Readable`, `ApplicationConfig_Secret`, `ProcessMemory_Read_CrossIL`, `Section_Read_CrossIL`, `SharedSection_MemoryTamper` |
+| Execution / persistence | `ScheduledTask_Plant`, `ScheduledTask_OnDemand_Run`, `Service_OnDemand_Trigger_Chain`, `LOLBin_Proxy`, `WebShell_Plant`, `AutoRun_Persistence` |
 | ACL abuse | `Arbitrary_DACL_Overwrite`, `ACL_WriteDac_WriteOwner`, `BackupSemantics_DACL_Bypass`, `Leaked_Privileged_Handle` |
+| USB / device layer | `Usb_Vendor_Channel_Traffic`, `Usb_Descriptor_Mismatch`, `Usb_Device_Input_Uncorrelated`, `Usb_Payload_Information_Disclosure`, `Usb_Redirected_Device`, `Usb_Stack_Driver_Outdated` |
+| Sandbox / trust | `AppContainer_Sandbox_Escape`, `Cert_Plant` |
 
 There is also a kernel-audit driver in the tree (`ProcmonSecDrv`) for the cases where a trace cannot attribute a device read - an optional, research-grade component, not required for the normal pipeline.
 
@@ -474,7 +503,7 @@ Each lead can be handed to a research agent with a purpose-built prompt. The `Re
 - `host_context.json` - the matching device handles, HID catalog entries, and DACL leads;
 - the injected prompt, with the lead's telemetry and analysis at the top.
 
-There are six prompts (LPE, UAC bypass, RCE/lateral, proxy execution/LOLBin, admin->SYSTEM/kernel, read-side disclosure). They share a structure: establish the trust boundary, enumerate the attacker's controlled inputs, look for the security assumption gaps, and produce a verdict with evidence (POC) - not a narrative.
+There are eight prompts: LPE, UAC bypass, RCE/lateral, proxy execution/LOLBin, admin->SYSTEM/kernel, read-side disclosure, Sandbox Escape (AppContainer / LPAC / Low-IL), and the USB device layer. They share a structure: establish the trust boundary, enumerate the attacker's controlled inputs, look for the security assumption gaps, and produce a verdict with evidence (POC) - not a narrative.
 
 Beyond here, the agent gets a small toolbelt:
 
@@ -519,7 +548,7 @@ The UI is a local Node app (`Start-UI.ps1`, `http://localhost:3000`) over the sa
 
 ![Research prompts page](/images/07-prompts-page.png)
 
-**Prompt library.** Seven prompts, one per boundary: LPE, Sandbox Escape (AppContainer / LPAC / Low-IL), UAC Bypass, RCE / Lateral Movement, Proxy Execution / LOLBins, Admin -> SYSTEM / Kernel, and Read-Side Disclosure. Each card lists the primitives it covers, so the same taxonomy drives both the analyzer and the research queue.
+**Prompt library.** Eight prompts, one per boundary: LPE, Sandbox Escape (AppContainer / LPAC / Low-IL), UAC Bypass, RCE / Lateral Movement, Proxy Execution / LOLBins, Admin -> SYSTEM / Kernel, Read-Side Disclosure, and the USB Device Layer. Each card lists the primitives it covers, so the same taxonomy drives both the analyzer and the research queue. (This capture predates the USB card.)
 
 ![AI analysis cost](/images/08-ai-analyze.png)
 
@@ -618,6 +647,9 @@ skills/
   Analyze-ExecutionLeads/    primitives + lead queue
   Capture-NativeTrace/       ETW capture
   Parse-NativeTrace/         ETL -> CSV
+  Decode-HidWpp/             HID WPP ETL -> TMF decode
+  Parse-UsbTrace/            USB ETL -> usb_events.json
+  Parse-WirelessTrace/       wireless ETL -> wireless_events.json
   Enrich-SystemPermissions/  service/task/DCOM/WMI DACLs
   Enrich-ReadSurfaces/       device handles, HID, credentials
   Misc-Scans/                opt-in host context
